@@ -254,6 +254,20 @@ async function loadDay(date) {
   renderDay();
   renderFiles();
   renderDayList();
+  renderArrivals(date);
+}
+// この日に着いて、翌日以降に降ろした（積んだ）もの
+async function renderArrivals(date) {
+  const box = $('#arrivals'); if (!box) return;
+  const out = [];
+  for (let i = 1; i <= 2; i++) {
+    const d = addDays(date, i), day = await db.getDay(d);
+    for (const x of day?.stops || []) if (x.arriveDate === date) out.push({ d, x });
+  }
+  if (S.date !== date) return;
+  box.hidden = !out.length;
+  box.innerHTML = out.map(({ d, x }) => `<div class="hint">🚚 この日に到着: <b>${esc(x.company || x.address || '')}</b>（${esc(d.slice(5).replace('-', '/'))} に${x.kind === '積地' ? '積み' : '降ろし'}）
+    <button class="mini sub" data-act="goDay" data-d="${esc(d)}">その日を見る</button></div>`).join('');
 }
 function renderDay() {
   const evs = S.day.events || [];
@@ -317,6 +331,7 @@ function renderStops() {
     return `<div class="ev stop k-${esc(x.kind)}"><div class="t">${esc(x.kind || '')}<br>${x.time ? esc(x.time) : ''}</div>
       <div><div class="name">${esc(x.company || '（名前なし）')}</div>
         <div class="hint">${[x.timeNote, x.address, x.cargo && '荷: ' + x.cargo, x.contact && '担当: ' + x.contact, x.tel].filter(Boolean).map(esc).join('・')}</div>
+        ${x.arriveDate ? `<div class="hint"><b>前日到着</b>: ${esc(x.arriveDate.slice(5).replace('-', '/'))} に着いて、この日に${x.kind === '積地' ? '積み' : '降ろし'}</div>` : ''}
         <div class="hint">到着 ${x.arrive ? hm(x.arrive, S.date) : '—'}・開始 ${x.workStart ? hm(x.workStart, S.date) : '—'}・終了 ${x.workEnd ? hm(x.workEnd, S.date) : '—'}
           ${t.waitMin != null ? `・<b>待ち ${fmtMin(t.waitMin)}</b>` : ''}${t.workMin != null ? `・作業 ${fmtMin(t.workMin)}` : ''}</div>
         <div class="hint">${v ? `📍 ${esc(hm(v.start, S.date))} の訪問に結び付け${x.auto ? '（指示書の時刻から自動）' : ''}` : '訪問との結び付けなし'}${x.src ? '・指示書から' : ''}</div></div>
@@ -354,7 +369,7 @@ function stopDialog(stop, isNew) {
     <label>荷主・行き先</label><input type="text" name="company" value="${esc(stop.company || '')}">
     <label>訪問（タイムライン）</label><select name="visit"><option value="">結び付けない</option>${visits.map(v => `<option value="${esc(v.key)}" ${(stop.visitKey || stop._pre) === v.key ? 'selected' : ''}>${esc(hm(v.start, S.date))} ${esc(visitLabel(v))}</option>`).join('')}</select>
     <div class="row" style="justify-content:flex-start">
-      <label style="flex:1">到着<input type="time" name="arrive" value="${stop.arrive ? hm(stop.arrive) : ''}"></label>
+      <label style="flex:1">到着<input type="time" name="arrive" value="${stop.arrive ? hm(stop.arrive) : ''}"><br><span class="hint"><input type="checkbox" name="arrivePrev" ${stop.arriveDate ? 'checked' : ''}> 前日に到着</span></label>
       <label style="flex:1">開始<input type="time" name="workStart" value="${stop.workStart ? hm(stop.workStart) : ''}"></label>
       <label style="flex:1">終了<input type="time" name="workEnd" value="${stop.workEnd ? hm(stop.workEnd) : ''}"></label>
     </div>
@@ -375,7 +390,9 @@ function stopDialog(stop, isNew) {
     for (const k of ['arrive', 'workStart', 'workEnd']) {
       const val = fd.get(k);
       let iso;
-      if (old[k] && val === hm(old[k])) iso = old[k];
+      const prevDay = k === 'arrive' && fd.get('arrivePrev') ? addDays(S.date, -1) : null;
+      if (prevDay && val) iso = toIsoOn(prevDay, val);  // 前日到着: 到着は前の日の時刻
+      else if (old[k] && val === hm(old[k])) iso = old[k];
       else if (!val) iso = (k === 'arrive' && v) ? v.start : null;
       else {
         // 基準の日付: 直前の時刻の日 → 元の値の日（深夜の記録を直したとき日付を失わない）→ 日報の日
@@ -384,6 +401,7 @@ function stopDialog(stop, isNew) {
       }
       stop[k] = iso; if (iso) prev = iso;
     }
+    if (fd.get('arrivePrev')) stop.arriveDate = addDays(S.date, -1); else delete stop.arriveDate;
     if (isNew) { S.day.stops = S.day.stops || []; S.day.stops.push(stop); }
     S.day.stops.sort((a, b) => (a.arrive || a.date + (a.time || '')).localeCompare(b.arrive || b.date + (b.time || '')));
     await saveDay(); renderDay(); renderDayList();
@@ -979,7 +997,8 @@ const unkoFileId = (img, d) => ('u' + img + d.replace(/-/g, '')).slice(0, 40);
 function unkoStop(st, date) {
   return { id: st.id, date, kind: ['積地', '降地'].includes(st.kind) ? st.kind : 'その他', company: String(st.company || ''), address: String(st.address || ''),
     contact: String(st.contact || ''), tel: String(st.tel || ''), cargo: String(st.cargo || ''), time: /^\d{1,2}:\d{2}$/.test(st.time || '') ? st.time : '',
-    timeNote: String(st.time_note ?? st.timeNote ?? ''), note: String(st.note || ''), src: 'unko:' + String(st.img || '') };
+    timeNote: String(st.time_note ?? st.timeNote ?? ''), note: String(st.note || ''), src: 'unko:' + String(st.img || ''),
+    ...(/^\d{4}-\d{2}-\d{2}$/.test(st.arrive_date || st.arriveDate || '') && (st.arrive_date || st.arriveDate) < date ? { arriveDate: st.arrive_date || st.arriveDate } : {}) };
 }
 /** PC の運行記録（正）に合わせて、違う日に入っている積み降ろし・画像を外す。手で日付を入れた分（manualDate）は残す。直した件数を返す */
 async function applyUnkoTruth(truth, keepFiles) {
@@ -1081,7 +1100,13 @@ async function importUnko(f) {
       const have = new Set(day.stops.map(x => x.id));
       const used = new Set(day.stops.map(x => x.visitKey).filter(Boolean));
       for (const st of list) {
-        if (have.has(st.id)) continue;
+        if (have.has(st.id)) {  // 入っている分は、前日到着と根拠のメモだけ新しくする（手で直した分はそのまま）
+          const o = day.stops.find(x => x.id === st.id), n = unkoStop(st, date);
+          if (o && !o.manualDate && String(o.src || '').startsWith('unko:') && (o.arriveDate !== n.arriveDate || o.note !== n.note)) {
+            if (n.arriveDate) o.arriveDate = n.arriveDate; else delete o.arriveDate; o.note = n.note;
+          }
+          continue;
+        }
         have.add(st.id);
         const stop = unkoStop(st, date);
         const v = suggestVisit({ ...stop, date }, day.events || [], used);
@@ -1170,7 +1195,7 @@ async function autoLoadLocal() {
     const keys = Object.keys(man).sort((a, b) => order(a) - order(b) || a.localeCompare(b));
     for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
-      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d2' : '');  // d2: 日付の決め方を変えた版で取り込み直す
+      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d3' : '');  // d2: 日付の決め方を変えた版で取り込み直す
       if ((await db.getMeta('auto_' + k)) === sig) continue;
       const label = k.startsWith('timeline') ? 'タイムライン' : k === 'unko' ? '運行記録' : 'スマホで書いた分';
       status(`${label}を自動で取り込み中…（${fmtSize(src.size)}）`, 0);
@@ -1211,7 +1236,7 @@ async function driveSync(token) {
     if (!f) { $('#driveMsg').textContent = 'ドライブにスマホ用ファイル（truck-diary_スマホ用…zip）がありません。PC でアプリを開くと作られます'; return; }
     const last = await db.getMeta('driveLoaded');
     const when = new Date(f.modifiedTime).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    const FMT = '|d2';  // 読み込み方を変えた版では、同じファイルでも読み直す
+    const FMT = '|d3';  // 読み込み方を変えた版では、同じファイルでも読み直す
     if (last && String(last).endsWith(FMT) && String(last).slice(0, -FMT.length) >= f.modifiedTime) { $('#driveMsg').textContent = `ドライブと同じです（${when} の分）`; return; }
     $('#driveMsg').textContent = `ドライブから読み込み中…（${when} の分・${fmtSize(Number(f.size) || 0)}）`;
     const file = await drive.download(f, token);

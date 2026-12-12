@@ -1,7 +1,7 @@
 // Google ドライブから「スマホ用」バックアップの最新を読む（読むだけ。書き込み・削除はしない）。
 // サインインは Google Identity Services のトークン方式。トークンは 1 時間で切れるので、切れていたらボタン 1 回で取り直す。
 // クライアント ID は秘密ではない（公開ページに置いてよい値）。空のあいだはこの機能を出さない。
-export const DRIVE_CLIENT_ID = '';
+export const DRIVE_CLIENT_ID = '186570538527-qevlrot8lb7h4dbnfaruagtpi9haio9i.apps.googleusercontent.com';
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const NAME = 'truck-diary_スマホ用';
 const TOKEN_KEY = 'td-drive-token';

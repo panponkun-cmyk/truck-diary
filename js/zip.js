@@ -55,6 +55,7 @@ export async function createZipDeflate(entries) {
   if (typeof CompressionStream === 'undefined') return createZip(entries);
   const out = [];
   for (const e of entries) {
+    if (e.store) { out.push(e); continue; }  // 写真など圧縮済みのものはそのまま
     const comp = new Uint8Array(await new Response(new Blob([e.data]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
     out.push(comp.length < e.data.length ? { ...e, comp } : e);
   }

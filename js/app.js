@@ -1,6 +1,6 @@
 import * as db from './db.js';
 import { parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine } from './timeline.js';
-import { createZip, createZipDeflate, readZip } from './zip.js';
+import { createZip, createZipDeflate, readZip, crc32 } from './zip.js';
 import * as drive from './drive.js';
 import { checkDay, fmtMin, matchPlace, stopTimes, waitByShipper, suggestVisit, RULES } from './rules.js';
 import { makeXlsx } from './xlsx.js';
@@ -719,11 +719,17 @@ function afterSpots() { renderSettings(); if (S.map) drawSpots(); renderDay(); }
 // ---------- バックアップ ----------
 // light: スマホへ移す用。添付（写真・PDF）は入れず、スポットを入れて圧縮する
 async function buildBackup(light = false) {
-  const days = await db.allDays(); const files = light ? [] : await db.allFiles();
-  const enc = new TextEncoder(); const entries = []; const meta = [];
+  // スマホ用: 写真・PDF は 3MB 以下のものだけ（運行記録のスクショは全部入る）。同じ画像が複数の日に付いていても中身は 1 回だけ入れる
+  const days = await db.allDays(); const files = (await db.allFiles()).filter(f => !light || (f.size || 0) <= 3 * 1024 * 1024);
+  const enc = new TextEncoder(); const entries = []; const meta = []; const same = new Map();
   for (const f of files) {
-    const path = `files/${f.id}/${f.name.replace(/[\\/:*?"<>|]/g, '_')}`;
-    entries.push({ name: path, data: new Uint8Array(await f.blob.arrayBuffer()) });
+    const data = new Uint8Array(await f.blob.arrayBuffer());
+    const sig = light ? `${data.length}:${crc32(data)}` : null;
+    let path = sig && same.get(sig);
+    if (!path) {
+      path = `files/${f.id}/${f.name.replace(/[\\/:*?"<>|]/g, '_')}`;
+      entries.push({ name: path, data, store: true }); if (sig) same.set(sig, path);
+    }
     meta.push({ id: f.id, date: f.date, name: f.name, type: f.type, size: f.size, addedAt: f.addedAt, path });
   }
   const manifest = { app: 'truck-diary', format: 1, exportedAt: new Date().toISOString(), days, files: meta, places: S.places };
@@ -759,8 +765,8 @@ $('#backupFolder').addEventListener('click', async () => {
 $('#backupDownload').addEventListener('click', async () => { status('バックアップを作成中…', 0); const b = await buildBackup(); download(b.blob, b.name); await backupDone('ダウンロード', b); });
 $('#backupLight').addEventListener('click', async () => {
   status('スマホ用のバックアップを作成中…', 0);
-  try { const b = await buildBackup(true); download(b.blob, b.name); status(`スマホ用を作りました（${fmtSize(b.blob.size)}・添付なし）`, 8000);
-    $('#backupInfo').textContent = `${b.name}（日報 ${b.nDays} 日・スポット入り・添付なし・${fmtSize(b.blob.size)}）をダウンロードしました。スマホの「バックアップから復元」で選んでください。`; }
+  try { const b = await buildBackup(true); download(b.blob, b.name); status(`スマホ用を作りました（${fmtSize(b.blob.size)}・スクショ入り）`, 8000);
+    $('#backupInfo').textContent = `${b.name}（日報 ${b.nDays} 日・スポット・添付 ${b.nFiles} 件入り・${fmtSize(b.blob.size)}）をダウンロードしました。スマホの「バックアップから復元」で選んでください。`; }
   catch (e) { status('作れませんでした: ' + e.message, 8000); }
 });
 $('#backupShare').addEventListener('click', async () => {
@@ -1067,7 +1073,7 @@ async function autoLoadLocal() {
 let exporting = false;
 async function phoneExport() {
   if (!S.local || exporting) return;
-  const rev = localStorage.getItem('td-rev') || '0';
+  const rev = (localStorage.getItem('td-rev') || '0') + '|f2';  // f2: スクショ入り
   if (rev === localStorage.getItem('td-exported')) return;
   exporting = true;
   try {

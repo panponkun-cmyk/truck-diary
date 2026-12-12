@@ -1170,7 +1170,7 @@ async function autoLoadLocal() {
     const keys = Object.keys(man).sort((a, b) => order(a) - order(b) || a.localeCompare(b));
     for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
-      const sig = `${src.name}|${src.size}|${src.mtime}`;
+      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d2' : '');  // d2: 日付の決め方を変えた版で取り込み直す
       if ((await db.getMeta('auto_' + k)) === sig) continue;
       const label = k.startsWith('timeline') ? 'タイムライン' : k === 'unko' ? '運行記録' : 'スマホで書いた分';
       status(`${label}を自動で取り込み中…（${fmtSize(src.size)}）`, 0);

@@ -1,6 +1,6 @@
 // オフラインでも開けるようにするための Service Worker。
 // 画面の部品は先に保存、スポットのデータはネット優先（つながらなければ保存分）、地図のタイルは見た分だけ保存。
-const VER = 'v5';
+const VER = 'v7';
 const SHELL = `shell-${VER}`, TILES = 'tiles', MAX_TILES = 3000;
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'js/app.js', 'js/db.js', 'js/timeline.js', 'js/zip.js', 'js/rules.js', 'js/xlsx.js'];
@@ -29,6 +29,7 @@ async function trimTiles() {
 self.addEventListener('fetch', e => {
   const req = e.request; if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  if (url.origin === location.origin && url.pathname.includes('/local/')) return;  // PC の手元データは保存しない
   if (url.hostname === 'tile.openstreetmap.org') {
     e.respondWith((async () => {
       const c = await caches.open(TILES); const hit = await c.match(req);

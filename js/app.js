@@ -1,6 +1,6 @@
 import * as db from './db.js';
 import { parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine } from './timeline.js';
-import { createZip, readZip } from './zip.js';
+import { createZip, createZipDeflate, readZip } from './zip.js';
 import { checkDay, fmtMin, matchPlace, stopTimes, waitByShipper, suggestVisit, RULES } from './rules.js';
 import { makeXlsx } from './xlsx.js';
 
@@ -695,7 +695,8 @@ async function importTimeline(files) {
   out.textContent = notes.join('\n') + `\n\n${nDays} 日分を取り込みました（新規 ${nNew}・更新 ${nUpd}・スポットと一致 ${nMatch} か所）` + (dates.length ? `\n期間: ${dates[0]} 〜 ${dates[dates.length - 1]}` : '');
   status(nDays ? 'タイムラインを取り込みました' : '取り込めるものがありませんでした（結果を見てください）', 8000);
   if (dates.length) await loadDay(dates.includes(S.date) ? S.date : dates[dates.length - 1]);
-  askPersist();
+  askPersist(); renderDataInfo();
+  return nDays;
 }
 $('#tlFiles').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importTimeline(f); });
 
@@ -715,8 +716,9 @@ $('#spotFile').addEventListener('change', async e => {
 function afterSpots() { renderSettings(); if (S.map) drawSpots(); renderDay(); }
 
 // ---------- バックアップ ----------
-async function buildBackup() {
-  const days = await db.allDays(); const files = await db.allFiles();
+// light: スマホへ移す用。添付（写真・PDF）は入れず、スポットを入れて圧縮する
+async function buildBackup(light = false) {
+  const days = await db.allDays(); const files = light ? [] : await db.allFiles();
   const enc = new TextEncoder(); const entries = []; const meta = [];
   for (const f of files) {
     const path = `files/${f.id}/${f.name.replace(/[\\/:*?"<>|]/g, '_')}`;
@@ -724,10 +726,11 @@ async function buildBackup() {
     meta.push({ id: f.id, date: f.date, name: f.name, type: f.type, size: f.size, addedAt: f.addedAt, path });
   }
   const manifest = { app: 'truck-diary', format: 1, exportedAt: new Date().toISOString(), days, files: meta, places: S.places };
-  entries.unshift({ name: 'diary.json', data: enc.encode(JSON.stringify(manifest, null, 1)) });
+  if (light) { const sp = await db.getSpots(); if (sp) { const { k, ...rest } = sp; manifest.spots = rest; } manifest.light = true; }
+  entries.unshift({ name: 'diary.json', data: enc.encode(light ? JSON.stringify(manifest) : JSON.stringify(manifest, null, 1)) });
   const d = new Date();
-  const name = `truck-diary_${localDate(d.toISOString())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.zip`;
-  return { blob: createZip(entries), name, nDays: days.length, nFiles: files.length };
+  const name = `truck-diary${light ? '_スマホ用' : ''}_${localDate(d.toISOString())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.zip`;
+  return { blob: light ? await createZipDeflate(entries) : createZip(entries), name, nDays: days.length, nFiles: files.length };
 }
 async function backupDone(where, b) {
   await db.setMeta('lastBackup', new Date().toISOString());
@@ -753,6 +756,12 @@ $('#backupFolder').addEventListener('click', async () => {
   } catch (e) { status('保存できませんでした: ' + e.message, 8000); }
 });
 $('#backupDownload').addEventListener('click', async () => { status('バックアップを作成中…', 0); const b = await buildBackup(); download(b.blob, b.name); await backupDone('ダウンロード', b); });
+$('#backupLight').addEventListener('click', async () => {
+  status('スマホ用のバックアップを作成中…', 0);
+  try { const b = await buildBackup(true); download(b.blob, b.name); status(`スマホ用を作りました（${fmtSize(b.blob.size)}・添付なし）`, 8000);
+    $('#backupInfo').textContent = `${b.name}（日報 ${b.nDays} 日・スポット入り・添付なし・${fmtSize(b.blob.size)}）をダウンロードしました。スマホの「バックアップから復元」で選んでください。`; }
+  catch (e) { status('作れませんでした: ' + e.message, 8000); }
+});
 $('#backupShare').addEventListener('click', async () => {
   status('バックアップを作成中…', 0);
   const b = await buildBackup(); const file = new File([b.blob], b.name, { type: 'application/zip' });
@@ -819,6 +828,13 @@ $('#restoreFile').addEventListener('change', async e => {
     }
     if (missing.length && !confirm(`バックアップの中で欠けている・壊れている添付が ${missing.length} 件あります:\n${missing.slice(0, 10).join('\n')}\n\nそれ以外を復元しますか？`)) { out.textContent = '復元を中止しました（何も変更していません）'; return; }
     await db.bulkPut(outDays, outFiles);
+    let spotMsg = '';  // スポット入り（スマホ用）のときは、端末に無いか古ければ入れ替える
+    if (m.spots && Array.isArray(m.spots.spots) && m.spots.spots.length) {
+      const cur = S.spotsMeta;
+      if (!S.spots.length || !cur || String(m.spots.generated_at || '') > String(cur.generated_at || '')) {
+        const sp = { ...m.spots, from: 'バックアップから' }; await db.putSpots(sp); setSpots(sp); afterSpots(); spotMsg = `\nスポット: ${S.spots.length} 件を入れました`;
+      } else spotMsg = '\nスポット: この端末のほうが新しいので、そのままにしました';
+    }
     let nPlaces = 0;  // 日報・添付が保存できてから場所を足す
     if (Array.isArray(m.places)) {
       // 保存できてから画面の一覧に反映する（保存に失敗したまま「もうある」と判定されないように）
@@ -826,8 +842,8 @@ $('#restoreFile').addEventListener('change', async e => {
       for (const raw of m.places) { const p = cleanPlace(raw); if (p && !ids.has(p.id)) { next.push(p); ids.add(p.id); nPlaces++; } }
       if (nPlaces) { await db.setMeta('places', next); S.places = next; renderPlaces(); }
     }
-    out.textContent = `復元しました（${m.exportedAt?.slice(0, 16).replace('T', ' ')} のバックアップ）\n日報: 新しく ${nNew} 日・合わせた ${nMerged} 日\n添付: 新しく ${outFiles.length} 件（同じものはそのまま）` + (missing.length ? `\n⚠ 欠けていて復元できなかった添付: ${missing.length} 件\n${missing.join('\n')}` : '');
-    await loadDay(S.date);
+    out.textContent = `復元しました（${m.exportedAt?.slice(0, 16).replace('T', ' ')} のバックアップ）\n日報: 新しく ${nNew} 日・合わせた ${nMerged} 日\n添付: 新しく ${outFiles.length} 件（同じものはそのまま）` + spotMsg + (missing.length ? `\n⚠ 欠けていて復元できなかった添付: ${missing.length} 件\n${missing.join('\n')}` : '');
+    await loadDay(S.date); renderDataInfo();
   } catch (err) { out.textContent = '復元できませんでした: ' + err.message; }
 });
 
@@ -926,7 +942,9 @@ $('#exportPrint').addEventListener('click', async () => {
 
 // ---------- 運行記録（unko_import.zip）の取り込み ----------
 $('#unkoFile').addEventListener('change', async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const f = e.target.files[0]; e.target.value = ''; if (f) await importUnko(f);
+});
+async function importUnko(f) {
   const out = $('#unkoResult'); out.textContent = '読み込み中…';
   try {
     await flushMemo();
@@ -993,9 +1011,10 @@ $('#unkoFile').addEventListener('change', async e => {
     }
     out.textContent = `運行記録を取り込みました\n積み降ろし: ${nStops} 件（${nDays} 日）・そのうち訪問に結び付けた ${nLinked} 件\n登録した場所: 新しく ${nPlaces} か所\n添付した画像: ${nFiles} 件` + (noImg.length ? `\n⚠ zip に入っていなかった画像: ${noImg.length} 件（${noImg.slice(0, 5).join('、')}${noImg.length > 5 ? ' ほか' : ''}）` : '') + `\n結び付かなかったものは、その日の「積み降ろし」から訪問を選んで結び付けられます。`;
     status(noImg.length ? '運行記録を取り込みました（欠けた画像あり・結果を見てください）' : '運行記録を取り込みました', noImg.length ? 9000 : undefined);
-    renderPlaces(); renderWaitTable(); await loadDay(S.date);
-  } catch (err) { out.textContent = '取り込めませんでした: ' + err.message; }
-});
+    renderPlaces(); renderWaitTable(); await loadDay(S.date); renderDataInfo();
+    return true;
+  } catch (err) { out.textContent = '取り込めませんでした: ' + err.message; return false; }
+}
 
 // ---------- 設定画面・容量 ----------
 async function renderSettings() {
@@ -1019,16 +1038,50 @@ async function backupReminder() {
   if (days.length && (!last || Date.now() - Date.parse(last) > 7 * 864e5)) status('しばらくバックアップしていません（取り込みタブ）', 10000);
 }
 
+// ---------- PC の手元データを自動で取り込む（serve_app.py で開いたときだけ。公開ページには local/ が無い） ----------
+async function autoLoadLocal() {
+  let man;
+  try { const r = await fetch('local/manifest.json', { cache: 'no-store' }); if (!r.ok) return; man = await r.json(); } catch { return; }
+  const run = async () => {
+    for (const k of ['timeline', 'unko']) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）
+      const src = man[k]; if (!src || !src.url) continue;
+      const sig = `${src.name}|${src.size}|${src.mtime}`;
+      if ((await db.getMeta('auto_' + k)) === sig) continue;
+      status(`${k === 'timeline' ? 'タイムライン' : '運行記録'}を自動で取り込み中…（${fmtSize(src.size)}）`, 0);
+      const r = await fetch(src.url, { cache: 'no-store' }); if (!r.ok) { status(`${src.name} を読めませんでした`, 8000); continue; }
+      const f = new File([await r.blob()], src.name);
+      const ok = k === 'timeline' ? (await importTimeline([f])) > 0 : await importUnko(f);
+      if (ok) await db.setMeta('auto_' + k, sig);
+    }
+  };
+  // 同じアプリを 2 つのタブで開いても、取り込みは 1 回ずつ
+  if (navigator.locks) await navigator.locks.request('truck-diary-auto', run); else await run();
+}
+async function renderDataInfo() {
+  const days = await db.allDays(); const files = await db.allFiles();
+  const nEv = days.reduce((n, d) => n + (d.events || []).length, 0), nStops = days.reduce((n, d) => n + (d.stops || []).length, 0);
+  const dates = days.map(d => d.date).sort();
+  $('#dataInfo').textContent = `入っているデータ: 日報 ${days.length} 日（${dates[0] || '-'} 〜 ${dates[dates.length - 1] || '-'}）・出来事 ${nEv} 件・積み降ろし ${nStops} 件・添付 ${files.length} 件・スポット ${S.spots.length} 件`;
+}
+
 // ---------- 起動 ----------
 async function start() {
   renderFilters();
   await loadSpots();
   await loadPlaces();
   await loadDay(today());
+  await renderDataInfo();
+  await autoLoadLocal();
+  await renderDataInfo();
   const mp = $('#monthPick'); if (mp) mp.value = today().slice(0, 7);
   const h = location.hash.slice(1);
   if (['map', 'list', 'settings'].includes(h)) showTab(h);
   backupReminder();
-  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    // 新しい版が入ったら 1 回だけ読み込み直す（古い画面のまま動かないように）
+    const had = !!navigator.serviceWorker.controller; let done = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !done) { done = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 }
 start().catch(err => { console.error(err); status('起動でエラー: ' + err.message, 0); });

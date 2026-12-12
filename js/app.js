@@ -1211,12 +1211,13 @@ async function driveSync(token) {
     if (!f) { $('#driveMsg').textContent = 'ドライブにスマホ用ファイル（truck-diary_スマホ用…zip）がありません。PC でアプリを開くと作られます'; return; }
     const last = await db.getMeta('driveLoaded');
     const when = new Date(f.modifiedTime).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    if (last && last >= f.modifiedTime) { $('#driveMsg').textContent = `ドライブと同じです（${when} の分）`; return; }
+    const FMT = '|d2';  // 読み込み方を変えた版では、同じファイルでも読み直す
+    if (last && String(last).endsWith(FMT) && String(last).slice(0, -FMT.length) >= f.modifiedTime) { $('#driveMsg').textContent = `ドライブと同じです（${when} の分）`; return; }
     $('#driveMsg').textContent = `ドライブから読み込み中…（${when} の分・${fmtSize(Number(f.size) || 0)}）`;
     const file = await drive.download(f, token);
     const res = await db.quietly(() => restoreBackup(file, true));
     if (!res) throw new Error($('#restoreResult').textContent);
-    await db.quietly(() => db.setMeta('driveLoaded', f.modifiedTime));
+    await db.quietly(() => db.setMeta('driveLoaded', f.modifiedTime + FMT));
     $('#driveMsg').textContent = `ドライブから読み込みました（${when} の分）`;
     status('ドライブの最新を読み込みました', 6000);
   } catch (e) { $('#driveMsg').textContent = e.message; $('#driveBtn').hidden = false; $('#driveBtn').textContent = 'ドライブから読み込む'; }

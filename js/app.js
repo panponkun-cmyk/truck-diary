@@ -718,9 +718,11 @@ function afterSpots() { renderSettings(); if (S.map) drawSpots(); renderDay(); }
 
 // ---------- バックアップ ----------
 // light: スマホへ移す用。添付（写真・PDF）は入れず、スポットを入れて圧縮する
-async function buildBackup(light = false) {
-  // スマホ用: 写真・PDF は 3MB 以下のものだけ（運行記録のスクショは全部入る）。同じ画像が複数の日に付いていても中身は 1 回だけ入れる
-  const days = await db.allDays(); const files = (await db.allFiles()).filter(f => !light || (f.size || 0) <= 3 * 1024 * 1024);
+// since: スマホから PC へ送る分（その時刻より後に変えた日・足した添付だけ）
+async function buildBackup(light = false, since = null) {
+  // スマホ用: 同じ画像が複数の日に付いていても中身は 1 回だけ入れる。添付は全部入れる
+  let days = await db.allDays(); let files = await db.allFiles();
+  if (since) { days = days.filter(d => (d.updatedAt || '') > since); files = files.filter(f => (f.addedAt || '') > since); }
   const enc = new TextEncoder(); const entries = []; const meta = []; const same = new Map();
   for (const f of files) {
     const data = new Uint8Array(await f.blob.arrayBuffer());
@@ -733,11 +735,12 @@ async function buildBackup(light = false) {
     meta.push({ id: f.id, date: f.date, name: f.name, type: f.type, size: f.size, addedAt: f.addedAt, path });
   }
   const manifest = { app: 'truck-diary', format: 1, exportedAt: new Date().toISOString(), days, files: meta, places: S.places };
-  if (light) { const sp = await db.getSpots(); if (sp) { const { k, ...rest } = sp; manifest.spots = rest; } manifest.light = true; }
+  if (light && !since) { const sp = await db.getSpots(); if (sp) { const { k, ...rest } = sp; manifest.spots = rest; } manifest.light = true; }
+  if (since) manifest.fromPhone = true;
   entries.unshift({ name: 'diary.json', data: enc.encode(light ? JSON.stringify(manifest) : JSON.stringify(manifest, null, 1)) });
   const d = new Date();
   const name = `truck-diary${light ? '_スマホ用' : ''}_${localDate(d.toISOString())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.zip`;
-  return { blob: light ? await createZipDeflate(entries) : createZip(entries), name, nDays: days.length, nFiles: files.length };
+  return { blob: light || since ? await createZipDeflate(entries) : createZip(entries), name, nDays: days.length, nFiles: files.length };
 }
 async function backupDone(where, b) {
   await db.setMeta('lastBackup', new Date().toISOString());
@@ -1050,19 +1053,23 @@ async function backupReminder() {
 }
 
 // ---------- PC の手元データを自動で取り込む（serve_app.py で開いたときだけ。公開ページには local/ が無い） ----------
+const order = k => k.startsWith('timeline') ? 0 : k === 'unko' ? 1 : 2;
 async function autoLoadLocal() {
   let man;
   try { const r = await fetch('local/manifest.json', { cache: 'no-store' }); if (!r.ok) return; man = await r.json(); } catch { return; }
   S.local = true; $('#phoneBox').hidden = false;
   const run = async () => {
-    for (const k of ['timeline', 'unko']) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）
+    const keys = Object.keys(man).sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+    for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
       const sig = `${src.name}|${src.size}|${src.mtime}`;
       if ((await db.getMeta('auto_' + k)) === sig) continue;
-      status(`${k === 'timeline' ? 'タイムライン' : '運行記録'}を自動で取り込み中…（${fmtSize(src.size)}）`, 0);
+      const label = k.startsWith('timeline') ? 'タイムライン' : k === 'unko' ? '運行記録' : 'スマホで書いた分';
+      status(`${label}を自動で取り込み中…（${fmtSize(src.size)}）`, 0);
       const r = await fetch(src.url, { cache: 'no-store' }); if (!r.ok) { status(`${src.name} を読めませんでした`, 8000); continue; }
       const f = new File([await r.blob()], src.name);
-      const ok = k === 'timeline' ? (await importTimeline([f])) > 0 : await importUnko(f);
+      const ok = k.startsWith('timeline') ? (await importTimeline([f])) > 0 : k === 'unko' ? await importUnko(f) : !!(await restoreBackup(f, true));
+      if (k === 'fromphone' && ok) status('スマホで書いたメモ・添付を取り込みました', 6000);
       if (ok) await db.setMeta('auto_' + k, sig);
     }
   };
@@ -1099,20 +1106,50 @@ async function driveSync(token) {
     if (last && last >= f.modifiedTime) { $('#driveMsg').textContent = `ドライブと同じです（${when} の分）`; return; }
     $('#driveMsg').textContent = `ドライブから読み込み中…（${when} の分・${fmtSize(Number(f.size) || 0)}）`;
     const file = await drive.download(f, token);
-    const res = await restoreBackup(file, true);
+    const res = await db.quietly(() => restoreBackup(file, true));
     if (!res) throw new Error($('#restoreResult').textContent);
-    await db.setMeta('driveLoaded', f.modifiedTime);
+    await db.quietly(() => db.setMeta('driveLoaded', f.modifiedTime));
     $('#driveMsg').textContent = `ドライブから読み込みました（${when} の分）`;
     status('ドライブの最新を読み込みました', 6000);
   } catch (e) { $('#driveMsg').textContent = e.message; $('#driveBtn').hidden = false; $('#driveBtn').textContent = 'ドライブから読み込む'; }
 }
+// スマホで書いた分（メモ・積み降ろし・添付など）を、ドライブ経由で PC へ送る
+let uploading = false;
+async function phoneUpload(tokenArg) {
+  if (S.local || uploading || !drive.driveEnabled() || !(await db.getMeta('driveOn'))) return;
+  const rev = localStorage.getItem('td-rev') || '';
+  if (!rev || rev === localStorage.getItem('td-uploaded')) return;
+  const tok = tokenArg || drive.savedToken();
+  if (!tok) { $('#driveBar').hidden = false; $('#driveMsg').textContent = 'スマホで書いた分がまだ PC に送られていません。'; $('#driveBtn').hidden = false; $('#driveBtn').textContent = 'ドライブとつなぎ直して送る'; return; }
+  uploading = true;
+  try {
+    const since = (await db.getMeta('phoneSince')) || '2000-01-01';
+    const b = await buildBackup(true, since);
+    if (!b.nDays && !b.nFiles) { localStorage.setItem('td-uploaded', rev); return; }
+    const r = await drive.upload(b.blob, tok, await db.getMeta('upId'));
+    await db.quietly(() => db.setMeta('upId', r.id));
+    localStorage.setItem('td-uploaded', rev);
+    $('#driveBar').hidden = false; $('#driveMsg').textContent = `スマホで書いた分を PC へ送りました（日報 ${b.nDays} 日・添付 ${b.nFiles} 件）`; $('#driveBtn').hidden = true;
+  } catch (e) {
+    $('#driveBar').hidden = false; $('#driveMsg').textContent = 'PC へ送れませんでした: ' + e.message; $('#driveBtn').hidden = false; $('#driveBtn').textContent = 'ドライブとつなぎ直して送る';
+  } finally { uploading = false; }
+}
 async function driveStart() {
+  if (!S.local && drive.driveEnabled()) {
+    // スマホで書いた分の起点（これより後に変えたものを送る）。初回だけ今にする
+    if (!(await db.getMeta('phoneSince'))) await db.quietly(() => db.setMeta('phoneSince', new Date().toISOString()));
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') phoneUpload(); });
+    setInterval(() => phoneUpload(), 2 * 60000);
+  }
+  return driveStart2();
+}
+async function driveStart2() {
   if (S.local || !drive.driveEnabled()) return;
   $('#driveSettings').hidden = false;
   const on = await db.getMeta('driveOn');
   renderDriveSettings(on);
   const tok = on && drive.savedToken();
-  if (tok) return driveSync(tok);
+  if (tok) { await driveSync(tok); return phoneUpload(tok); }
   const bar = $('#driveBar'); bar.hidden = false; $('#driveBtn').hidden = false;
   $('#driveBtn').textContent = on ? 'ドライブから最新を読み込む' : 'Google ドライブとつなぐ（最初の1回だけ）';
   $('#driveMsg').textContent = on ? 'サインインの期限（1時間）が切れています。' : 'つなぐと、PC の日報がドライブ経由で入ります。';
@@ -1125,8 +1162,9 @@ $('#driveBtn').addEventListener('click', async () => {
   try {
     const on = await db.getMeta('driveOn');
     const tok = await drive.signIn(on ? '' : 'consent');
-    await db.setMeta('driveOn', true); renderDriveSettings(true);
+    await db.quietly(() => db.setMeta('driveOn', true)); renderDriveSettings(true);
     await driveSync(tok);
+    await phoneUpload(tok);
   } catch (e) { $('#driveMsg').textContent = e.message; }
 });
 $('#driveOff').addEventListener('click', async () => { drive.signOut(); await db.setMeta('driveOn', false); renderDriveSettings(false); $('#driveBar').hidden = true; });
@@ -1150,7 +1188,7 @@ async function start() {
   if (S.local) {  // PC: スマホ用ファイルを最新に保つ（起動時・画面を離れたとき・5分ごと）
     phoneExport();
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') phoneExport(); });
-    setInterval(phoneExport, 5 * 60000);
+    setInterval(async () => { await autoLoadLocal(); await renderDataInfo(); phoneExport(); }, 5 * 60000);
   } else driveStart();
   const mp = $('#monthPick'); if (mp) mp.value = today().slice(0, 7);
   const h = location.hash.slice(1);

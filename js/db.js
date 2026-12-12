@@ -21,7 +21,9 @@ function open() {
 }
 
 // 中身が変わった印（PC がスマホ用ファイルを作り直すかどうかの判断に使う）
-function touch() { try { localStorage.setItem('td-rev', String(Date.now())); } catch { /* 無視 */ } }
+let quiet = false;  // ドライブ（PC の分）を読み込むあいだは「スマホで変えた」扱いにしない
+export async function quietly(fn) { quiet = true; try { return await fn(); } finally { quiet = false; } }
+function touch() { if (quiet) return; try { localStorage.setItem('td-rev', String(Date.now())); } catch { /* 無視 */ } }
 function req(r) { return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
 async function store(name, mode = 'readonly') { return (await open()).transaction(name, mode).objectStore(name); }
 // 書き込みは、トランザクションが本当に終わってから完了とする

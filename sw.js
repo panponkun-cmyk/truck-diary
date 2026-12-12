@@ -1,6 +1,6 @@
 // オフラインでも開けるようにするための Service Worker。
 // 画面の部品は先に保存、スポットのデータはネット優先（つながらなければ保存分）、地図のタイルは見た分だけ保存。
-const VER = 'v14';
+const VER = 'v15';
 const SHELL = `shell-${VER}`, TILES = 'tiles', MAX_TILES = 3000;
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'js/app.js', 'js/db.js', 'js/timeline.js', 'js/zip.js', 'js/rules.js', 'js/xlsx.js', 'js/drive.js'];
@@ -9,7 +9,7 @@ const CDN = ['https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const c = await caches.open(SHELL);
-    await c.addAll(FILES);
+    await c.addAll(FILES.map(u => new Request(u, { cache: 'reload' })));  // ブラウザの HTTP キャッシュの古い版を入れない
     await Promise.all(CDN.map(u => c.add(new Request(u, { mode: 'cors' })).catch(() => {})));
     self.skipWaiting();
   })());

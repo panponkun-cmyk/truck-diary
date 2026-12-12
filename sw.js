@@ -1,0 +1,57 @@
+// オフラインでも開けるようにするための Service Worker。
+// 画面の部品は先に保存、スポットのデータはネット優先（つながらなければ保存分）、地図のタイルは見た分だけ保存。
+const VER = 'v5';
+const SHELL = `shell-${VER}`, TILES = 'tiles', MAX_TILES = 3000;
+const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
+  'js/app.js', 'js/db.js', 'js/timeline.js', 'js/zip.js', 'js/rules.js', 'js/xlsx.js'];
+const CDN = ['https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'];
+
+self.addEventListener('install', e => {
+  e.waitUntil((async () => {
+    const c = await caches.open(SHELL);
+    await c.addAll(FILES);
+    await Promise.all(CDN.map(u => c.add(new Request(u, { mode: 'cors' })).catch(() => {})));
+    self.skipWaiting();
+  })());
+});
+self.addEventListener('activate', e => {
+  e.waitUntil((async () => {
+    for (const k of await caches.keys()) if (k.startsWith('shell-') && k !== SHELL) await caches.delete(k);
+    await self.clients.claim();
+  })());
+});
+
+async function trimTiles() {
+  const c = await caches.open(TILES); const keys = await c.keys();
+  for (let i = 0; i < keys.length - MAX_TILES; i++) await c.delete(keys[i]);
+}
+
+self.addEventListener('fetch', e => {
+  const req = e.request; if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.hostname === 'tile.openstreetmap.org') {
+    e.respondWith((async () => {
+      const c = await caches.open(TILES); const hit = await c.match(req);
+      if (hit) return hit;
+      try { const r = await fetch(req); if (r.ok) { c.put(req, r.clone()); if (Math.random() < 0.05) trimTiles(); } return r; }
+      catch { return new Response('', { status: 504 }); }
+    })());
+    return;
+  }
+  if (url.origin === location.origin && url.pathname.endsWith('/data/spots.json')) {
+    e.respondWith((async () => {
+      const c = await caches.open(SHELL);
+      try { const r = await fetch(req); if (r.ok) c.put(req, r.clone()); return r; }
+      catch { return (await c.match(req)) || new Response('', { status: 504 }); }
+    })());
+    return;
+  }
+  if (url.origin === location.origin || CDN.includes(req.url)) {
+    // 画面の部品: 保存分をすぐ返し、裏で新しいものに入れ替える
+    e.respondWith((async () => {
+      const c = await caches.open(SHELL); const hit = await c.match(req, { ignoreSearch: true });
+      const net = fetch(req).then(r => { if (r.ok) c.put(req, r.clone()); return r; }).catch(() => null);
+      return hit || (await net) || new Response('オフラインです', { status: 504 });
+    })());
+  }
+});

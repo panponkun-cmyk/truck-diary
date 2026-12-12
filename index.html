@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f4e79">
+<meta name="robots" content="noindex, nofollow">
+<title>トラック日報</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>トラック日報</h1>
+  <span id="status" class="status" aria-live="polite"></span>
+</header>
+
+<main>
+  <!-- 日報 -->
+  <section id="tab-diary" class="tab active">
+    <div class="daynav">
+      <button id="prevDay" aria-label="前の日">◀</button>
+      <input type="date" id="dayPick">
+      <button id="nextDay" aria-label="次の日">▶</button>
+      <button id="todayBtn" class="sub">今日</button>
+    </div>
+    <div id="daySummary" class="summary"></div>
+    <div class="row"><button id="nearBtnDiary" class="sub">📍 近くの大型OK</button></div>
+
+    <h2>運転・休憩のチェック <small>（目安・改善基準告示 2024年4月〜）</small></h2>
+    <div id="dayCheck" class="check-panel"></div>
+
+    <h2>行った場所 <small id="tlCount"></small></h2>
+    <div id="timeline" class="timeline"></div>
+    <div class="row">
+      <button id="addVisitBtn" class="sub">＋ 場所を手で追加</button>
+      <button id="dayMapBtn" class="sub">この日を地図で見る</button>
+    </div>
+
+    <h2>積み降ろし・荷待ち <small id="stopCount"></small></h2>
+    <div id="stops" class="timeline"></div>
+    <div class="row"><button id="addStopBtn" class="sub">＋ 積み降ろしを追加</button></div>
+
+    <h2>メモ</h2>
+    <textarea id="memo" rows="6" placeholder="積み地・降ろし地、待機時間、気づいたことなど"></textarea>
+    <div class="hint" id="memoSaved"></div>
+
+    <h2>添付（写真・PDF など）</h2>
+    <div class="row">
+      <label class="filebtn">＋ ファイルを追加<input type="file" id="addFiles" multiple accept="image/*,application/pdf,.pdf,.txt,.csv,.xlsx,.docx" hidden></label>
+      <label class="check"><input type="checkbox" id="shrinkImg" checked> 写真を縮小して保存（長辺2000px）</label>
+    </div>
+    <div id="files" class="files"></div>
+
+    <h2>記録のある日</h2>
+    <div id="dayList" class="daylist"></div>
+  </section>
+
+  <!-- 地図 -->
+  <section id="tab-map" class="tab">
+    <div class="filters" data-for="map"></div>
+    <div class="row"><button id="nearBtnMap" class="sub">📍 近くの大型OK（近い順10件）</button></div>
+    <div id="nearList" class="spotlist"></div>
+    <div id="map"></div>
+    <div id="mapNote" class="hint"></div>
+  </section>
+
+  <!-- 一覧 -->
+  <section id="tab-list" class="tab">
+    <div class="filters" data-for="list"></div>
+    <div class="row"><button id="nearBtn" class="sub">📍 現在地から近い順</button><span id="listCount" class="hint"></span></div>
+    <div id="spotList" class="spotlist"></div>
+    <button id="moreBtn" class="sub wide" hidden>もっと見る</button>
+  </section>
+
+  <!-- 取り込み・設定 -->
+  <section id="tab-settings" class="tab">
+    <h2>Googleマップのタイムラインを取り込む</h2>
+    <p class="hint">スマホのGoogleマップ →「設定」→「位置情報とプライバシー」→「タイムラインをエクスポート」で作った <b>Timeline.json</b>、
+      または昔の Google Takeout の <b>zip</b> か <b>Semantic Location History</b> の月別 JSON（複数可）を選びます。日ごとに日報へ並びます（何度取り込んでも重なりません）。</p>
+    <label class="filebtn">タイムラインのファイルを選ぶ<input type="file" id="tlFiles" multiple accept=".json,.zip,application/json,application/zip" hidden></label>
+    <div id="tlResult" class="result"></div>
+
+    <h2>運行記録（指示書のスクショ・配車表の写真）を取り込む</h2>
+    <p class="hint">PC で <code>python tools\build_unko_bundle.py</code> を動かして作った <b>unko_import.zip</b> を選びます。指示書の積地・降地が日報の「積み降ろし」に入り、
+      その日のタイムラインの訪問に時刻で結び付けて、行き先の名前を付けます（結び付けた場所は「登録した場所」にも入るので、ほかの日にも名前が付きます）。画像はその運行日の添付になります。</p>
+    <label class="filebtn">unko_import.zip を選ぶ<input type="file" id="unkoFile" accept=".zip,application/zip" hidden></label>
+    <div id="unkoResult" class="result"></div>
+
+    <h2>登録した場所（荷主・倉庫など）</h2>
+    <p class="hint">日報の場所の「場所を登録」で登録すると、その近く（半径150m）の訪問に、過去の日も含めて名前が自動で付きます。</p>
+    <div id="placeList" class="spotlist"></div>
+
+    <h2>荷主ごとの待ち時間</h2>
+    <div id="waitTable" class="result"></div>
+
+    <h2>月の書き出し</h2>
+    <div class="row">
+      <input type="month" id="monthPick">
+      <button id="exportXlsx">Excel（.xlsx）</button>
+      <button id="exportPrint" class="sub">PDF（印刷画面）</button>
+    </div>
+    <p class="hint">PDF は印刷画面で「PDF に保存」を選びます。拘束時間の月合計（原則284時間・労使協定で310時間）も出ます。</p>
+
+    <h2>スポットのデータ</h2>
+    <p class="hint" id="spotInfo"></p>
+    <div class="row">
+      <button id="reloadSpots" class="sub">サーバーから読み込み直す</button>
+      <label class="filebtn sub">ファイルから取り込む（spots.json）<input type="file" id="spotFile" accept=".json,application/json" hidden></label>
+    </div>
+
+    <h2>バックアップ</h2>
+    <p class="hint">日報・メモ・添付を 1 つの zip にまとめます。データはこの端末のブラウザの中にだけ保存されているので、定期的にバックアップしてください。
+      PC（Chrome / Edge）では保存先フォルダ（例 Google ドライブの中の <b>truck-diary</b> フォルダ）を一度選ぶと、次からはボタン1つで保存できます。スマホでは「共有」から Google ドライブに保存できます。</p>
+    <div class="row">
+      <button id="backupFolder">フォルダに保存</button>
+      <button id="pickFolder" class="sub">保存先フォルダを選ぶ</button>
+      <button id="backupDownload" class="sub">ダウンロード</button>
+      <button id="backupShare" class="sub">共有（スマホ）</button>
+    </div>
+    <div class="hint" id="backupInfo"></div>
+    <div class="row">
+      <label class="filebtn sub">バックアップから復元（zip）<input type="file" id="restoreFile" accept=".zip,application/zip" hidden></label>
+    </div>
+    <div id="restoreResult" class="result"></div>
+
+    <h2>停められた記録を truck-spots に渡す</h2>
+    <p class="hint">日報で「大型OKだった」に印を付けた場所を、truck-spots の <code>data/driver_confirmed.json</code> の形で書き出します。truck-spots の export を動かすと「確実」に上がります。</p>
+    <button id="exportDriver" class="sub">driver_confirmed.json を書き出す</button>
+
+    <h2>この端末の保存容量</h2>
+    <p class="hint" id="storageInfo"></p>
+  </section>
+</main>
+
+<nav class="tabs">
+  <button data-tab="diary" class="active">📝<span>日報</span></button>
+  <button data-tab="map">🗺️<span>地図</span></button>
+  <button data-tab="list">📋<span>一覧</span></button>
+  <button data-tab="settings">⚙️<span>取り込み</span></button>
+</nav>
+
+<dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+<div id="printArea"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

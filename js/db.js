@@ -51,7 +51,7 @@ export async function putFile(f) { touch(); return write('files', s => s.put(f))
 export async function deleteFile(id) { touch(); return write('files', s => s.delete(id)); }
 
 export async function getMeta(k) { const r = await req((await store('meta')).get(k)); return r ? r.v : undefined; }
-export async function setMeta(k, v) { if (k === 'places') touch(); return write('meta', s => s.put({ k, v })); }
+export async function setMeta(k, v) { if (k === 'places' || k === 'unkoUndated') touch(); return write('meta', s => s.put({ k, v })); }
 
 export async function getSpots() { const r = await req((await store('spots')).get('all')); return r || null; }
 export async function putSpots(data) { touch(); return write('spots', s => s.put({ k: 'all', ...data })); }
@@ -63,3 +63,5 @@ export async function bulkPut(days, files) {
   for (const f of files) tx.objectStore('files').put(f);
   return done(tx);
 }
+
+export async function getFile(id) { return (await allFiles()).find(f => f.id === id) || null; }

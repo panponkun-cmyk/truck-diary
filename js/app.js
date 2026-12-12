@@ -736,6 +736,11 @@ async function buildBackup(light = false, since = null) {
   }
   const manifest = { app: 'truck-diary', format: 1, exportedAt: new Date().toISOString(), days, files: meta, places: S.places };
   if (light && !since) { const sp = await db.getSpots(); if (sp) { const { k, ...rest } = sp; manifest.spots = rest; } manifest.light = true; }
+  if (!since) {  // 運行記録の日付（PC が正）: スマホで違う日に入っていた分を外すため
+    const truth = {}; for (const d of days) for (const x of d.stops || []) if (String(x.src || '').startsWith('unko:') && !x.manualDate) truth[x.id] = d.date;
+    const und = await db.getMeta('unkoUndated'); if (und) for (const x of und.stops || []) truth[x.id] = '';
+    manifest.unko = { truth, files: files.filter(f => /^u[0-9a-f]{16}\d{8}$/.test(f.id)).map(f => f.id), undated: und || null };
+  }
   if (since) manifest.fromPhone = true;
   entries.unshift({ name: 'diary.json', data: enc.encode(light ? JSON.stringify(manifest) : JSON.stringify(manifest, null, 1)) });
   const d = new Date();
@@ -841,6 +846,16 @@ async function restoreBackup(f, auto = false) {
     }
     if (missing.length && !auto && !confirm(`バックアップの中で欠けている・壊れている添付が ${missing.length} 件あります:\n${missing.slice(0, 10).join('\n')}\n\nそれ以外を復元しますか？`)) { out.textContent = '復元を中止しました（何も変更していません）'; return; }
     await db.bulkPut(outDays, outFiles);
+    let fixMsg = '';
+    if (m.unko && m.unko.truth && typeof m.unko.truth === 'object') {
+      const n = await applyUnkoTruth(new Map(Object.entries(m.unko.truth).filter(([k, v]) => ID_RE.test(k) && (v === '' || DATE_RE.test(v)))), new Set((m.unko.files || []).filter(x => typeof x === 'string')));
+      if (m.unko.undated && Array.isArray(m.unko.undated.stops)) {
+        const placed = new Set((await db.allDays()).flatMap(d => (d.stops || []).map(x => x.id)));
+        await db.setMeta('unkoUndated', { stops: m.unko.undated.stops.filter(x => x && !placed.has(x.id)), images: Array.isArray(m.unko.undated.images) ? m.unko.undated.images : [] });
+      }
+      if (n) fixMsg = `\n運行記録の日付を直した・外した分: ${n} 件`;
+      renderUndated();
+    }
     let spotMsg = '';  // スポット入り（スマホ用）のときは、端末に無いか古ければ入れ替える
     if (m.spots && Array.isArray(m.spots.spots) && m.spots.spots.length) {
       const cur = S.spotsMeta;
@@ -855,7 +870,7 @@ async function restoreBackup(f, auto = false) {
       for (const raw of m.places) { const p = cleanPlace(raw); if (p && !ids.has(p.id)) { next.push(p); ids.add(p.id); nPlaces++; } }
       if (nPlaces) { await db.setMeta('places', next); S.places = next; renderPlaces(); }
     }
-    out.textContent = `復元しました（${m.exportedAt?.slice(0, 16).replace('T', ' ')} のバックアップ）\n日報: 新しく ${nNew} 日・合わせた ${nMerged} 日\n添付: 新しく ${outFiles.length} 件（同じものはそのまま）` + spotMsg + (missing.length ? `\n⚠ 欠けていて復元できなかった添付: ${missing.length} 件\n${missing.join('\n')}` : '');
+    out.textContent = `復元しました（${m.exportedAt?.slice(0, 16).replace('T', ' ')} のバックアップ）\n日報: 新しく ${nNew} 日・合わせた ${nMerged} 日\n添付: 新しく ${outFiles.length} 件（同じものはそのまま）` + fixMsg + spotMsg + (missing.length ? `\n⚠ 欠けていて復元できなかった添付: ${missing.length} 件\n${missing.join('\n')}` : '');
     await loadDay(S.date); renderDataInfo();
     return out.textContent;
   } catch (err) { out.textContent = '復元できませんでした: ' + err.message; return null; }
@@ -958,6 +973,81 @@ $('#exportPrint').addEventListener('click', async () => {
 $('#unkoFile').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (f) await importUnko(f);
 });
+// ---------- 運行記録の日付 ----------
+const UNDATED = '0000-00-00';  // 日付未確定の画像を置く日
+const unkoFileId = (img, d) => ('u' + img + d.replace(/-/g, '')).slice(0, 40);
+function unkoStop(st, date) {
+  return { id: st.id, date, kind: ['積地', '降地'].includes(st.kind) ? st.kind : 'その他', company: String(st.company || ''), address: String(st.address || ''),
+    contact: String(st.contact || ''), tel: String(st.tel || ''), cargo: String(st.cargo || ''), time: /^\d{1,2}:\d{2}$/.test(st.time || '') ? st.time : '',
+    timeNote: String(st.time_note ?? st.timeNote ?? ''), note: String(st.note || ''), src: 'unko:' + String(st.img || '') };
+}
+/** PC の運行記録（正）に合わせて、違う日に入っている積み降ろし・画像を外す。手で日付を入れた分（manualDate）は残す。直した件数を返す */
+async function applyUnkoTruth(truth, keepFiles) {
+  const days = await db.allDays(); let n = 0; const manualImgDates = new Set();
+  for (const d of days) {
+    const before = (d.stops || []).length; if (!before) continue;
+    d.stops = d.stops.filter(x => {
+      if (!x || !String(x.src || '').startsWith('unko:')) return true;
+      if (x.manualDate) { manualImgDates.add(unkoFileId(String(x.src).slice(5), d.date)); return true; }
+      return !truth.has(x.id) || truth.get(x.id) === d.date;
+    });
+    if (d.stops.length !== before) { n += before - d.stops.length; fixStopLinks(d); await db.putDay(d); }
+  }
+  for (const f of await db.allFiles()) {
+    if (!/^u[0-9a-f]{16}\d{8}$/.test(f.id) || keepFiles.has(f.id) || manualImgDates.has(f.id)) continue;
+    await db.deleteFile(f.id); n++;
+  }
+  return n;
+}
+async function renderUndated() {
+  const und = await db.getMeta('unkoUndated'); const box = $('#undatedBox'); if (!box) return;
+  const nS = und?.stops?.length || 0, nI = und?.images?.length || 0;
+  box.hidden = !(nS + nI);
+  if (box.hidden) return;
+  $('#undatedSum').textContent = `日付未確定の運行記録: 積み降ろし ${nS} 件・画像 ${nI} 枚`;
+  for (const u of S.undUrls || []) URL.revokeObjectURL(u); S.undUrls = [];
+  const files = new Map((await db.allFiles()).filter(f => f.id.startsWith('u')).map(f => [f.id.slice(1, 17), f]));
+  const thumb = img => { const f = files.get(img); if (!f) return ''; const u = URL.createObjectURL(f.blob); S.undUrls.push(u); return `<img src="${u}" alt="" data-act="undImg" data-img="${esc(img)}">`; };
+  $('#undatedList').innerHTML = und.stops.map((x, i) => `<div class="urow">${thumb(x.img)}<div class="ubody">
+      <b>${esc(x.kind)}</b> ${esc(x.company)}<br>${esc(x.address)}${x.time ? `<br>時刻 ${esc(x.time)}` : ''}${x.timeNote ? `<br>${esc(x.timeNote)}` : ''}${x.cargo ? `<br>荷物 ${esc(x.cargo)}` : ''}
+      <div class="hint">決まらなかった理由: ${esc(x.why)}</div>
+      <input type="date" data-und="${i}"> <button class="mini" data-act="undPut" data-i="${i}">この日に入れる</button></div></div>`).join('')
+    + und.images.map((x, i) => `<div class="urow">${thumb(x.img)}<div class="ubody"><b>画像</b> ${esc(x.name)}${x.placeHint ? `<br>${esc(x.placeHint)}` : ''}${x.memo ? `<br>${esc(x.memo)}` : ''}
+      <div class="hint">積み降ろしの行が無く、紙に日付も無い画像です</div>
+      <input type="date" data-undi="${i}"> <button class="mini" data-act="undImgPut" data-i="${i}">この日に添付</button></div></div>`).join('');
+}
+async function undatedAction(act, i, date) {
+  const und = await db.getMeta('unkoUndated'); if (!und) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) { status('日付を選んでください', 4000); return; }
+  const src = act === 'undPut' ? und.stops[i] : und.images[i]; if (!src) return;
+  const img = src.img; const f0 = (await db.allFiles()).find(f => f.id === unkoFileId(img, UNDATED));
+  if (act === 'undPut') {
+    const day = (await db.getDay(date)) || { date, memo: '', events: [] }; day.stops = day.stops || [];
+    const { why, img: _i, ...rest } = src; const stop = { ...rest, date, manualDate: true };
+    if (!day.stops.some(x => x.id === stop.id)) {
+      const v = suggestVisit({ ...stop }, day.events || [], new Set(day.stops.map(x => x.visitKey).filter(Boolean)));
+      if (v) linkStop(day, stop, v, true);
+      day.stops.push(stop); day.stops.sort((a, b) => (a.arrive || a.date + 'T' + (a.time || '99')).localeCompare(b.arrive || b.date + 'T' + (b.time || '99')));
+      await db.putDay(day);
+    }
+    und.stops.splice(i, 1);
+  } else und.images.splice(i, 1);
+  if (f0) {
+    const id = unkoFileId(img, date);
+    if (!(await db.allFiles()).some(f => f.id === id)) await db.putFile({ ...f0, id, date, addedAt: new Date().toISOString() });
+    const still = und.stops.some(x => x.img === img) || und.images.some(x => x.img === img);
+    if (!still) await db.deleteFile(f0.id);
+  }
+  await db.setMeta('unkoUndated', und);
+  status(`${date} に入れました`, 4000); await renderUndated(); await loadDay(date); renderDataInfo();
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act;
+  if (act === 'undPut' || act === 'undImgPut') { const inp = b.parentElement.querySelector('input[type=date]'); undatedAction(act, +b.dataset.i, inp && inp.value); }
+  else if (act === 'undImg') window.open(b.src, '_blank');
+});
+
 async function importUnko(f) {
   const out = $('#unkoResult'); out.textContent = '読み込み中…';
   try {
@@ -967,6 +1057,17 @@ async function importUnko(f) {
     const u = JSON.parse(new TextDecoder().decode(await mz.read()));
     if (u.format !== 'truck-unko' || !Array.isArray(u.stops) || !Array.isArray(u.images)) throw new Error('形式が違います');
     const DATE_RE = /^\d{4}-\d{2}-\d{2}$/, ID_RE = /^[a-z0-9]{6,40}$/i;
+    // 0) 前の取り込みで違う日に入っていた分・日付未確定になった分を外す（手で日付を入れた分はそのまま）
+    const truth = new Map(u.stops.filter(st => st && ID_RE.test(st.id)).map(st => [st.id, DATE_RE.test(st.date) ? st.date : '']));
+    for (const st of u.undated || []) if (st && ID_RE.test(st.id)) truth.set(st.id, '');
+    const keepFiles = new Set();
+    for (const im of u.images) if (im && ID_RE.test(im.id)) {
+      const ds = (im.dates || []).filter(d => DATE_RE.test(d));
+      for (const d of ds) keepFiles.add(unkoFileId(im.id, d));
+      if (!ds.length) keepFiles.add(unkoFileId(im.id, UNDATED));
+    }
+    for (const st of u.undated || []) if (st && ID_RE.test(st.img || '')) keepFiles.add(unkoFileId(st.img, UNDATED));
+    const nFixed = await applyUnkoTruth(truth, keepFiles);
     // 1) 積み降ろしを日報へ（同じ id は上書きしない）
     const byDate = new Map();
     for (const st of u.stops) if (st && ID_RE.test(st.id) && DATE_RE.test(st.date)) { if (!byDate.has(st.date)) byDate.set(st.date, []); byDate.get(st.date).push(st); }
@@ -982,9 +1083,7 @@ async function importUnko(f) {
       for (const st of list) {
         if (have.has(st.id)) continue;
         have.add(st.id);
-        const stop = { id: st.id, date, kind: ['積地', '降地'].includes(st.kind) ? st.kind : 'その他', company: String(st.company || ''), address: String(st.address || ''),
-          contact: String(st.contact || ''), tel: String(st.tel || ''), cargo: String(st.cargo || ''), time: /^\d{1,2}:\d{2}$/.test(st.time || '') ? st.time : '',
-          timeNote: String(st.time_note || ''), note: String(st.note || ''), src: 'unko:' + String(st.img || '') };
+        const stop = unkoStop(st, date);
         const v = suggestVisit({ ...stop, date }, day.events || [], used);
         if (v) { linkStop(day, stop, v, true); used.add(v.key); nLinked++;
           // 結び付けた場所を「登録した場所」へ（同じ名前があれば座標だけ補う）
@@ -1014,18 +1113,27 @@ async function importUnko(f) {
     for (const im of u.images) {
       if (!im || !ID_RE.test(im.id)) continue;
       if (!map.has(im.file)) { noImg.push(String(im.orig_name || im.id)); continue; }
-      const dates = (im.dates || []).filter(d => DATE_RE.test(d)); if (!dates.length && DATE_RE.test(im.taken_date || '')) dates.push(im.taken_date);
+      // 撮影日は運行日と違うので使わない。日付の決まらない画像は「日付未確定」に入れる
+      const dates = (im.dates || []).filter(d => DATE_RE.test(d));
+      const needUndated = !dates.length || (u.undated || []).some(st => st && st.img === im.id);
+      if (needUndated) dates.push(UNDATED);
       let data = null;
       for (const d of dates) {
-        const id = ('u' + im.id + d.replace(/-/g, '')).slice(0, 40); if (curFiles.has(id)) continue;
+        const id = unkoFileId(im.id, d); if (curFiles.has(id)) continue;
         if (!data) data = await map.get(im.file).read();
         await db.putFile({ id, date: d, name: `運行記録_${im.orig_name || im.id}.jpg`.replace(/\.(png|jpe?g)\.jpg$/i, '.jpg'), type: 'image/jpeg', size: data.length, blob: new Blob([data], { type: 'image/jpeg' }), addedAt: new Date().toISOString() });
         curFiles.add(id); nFiles++;
       }
     }
-    out.textContent = `運行記録を取り込みました\n積み降ろし: ${nStops} 件（${nDays} 日）・そのうち訪問に結び付けた ${nLinked} 件\n登録した場所: 新しく ${nPlaces} か所\n添付した画像: ${nFiles} 件` + (noImg.length ? `\n⚠ zip に入っていなかった画像: ${noImg.length} 件（${noImg.slice(0, 5).join('、')}${noImg.length > 5 ? ' ほか' : ''}）` : '') + `\n結び付かなかったものは、その日の「積み降ろし」から訪問を選んで結び付けられます。`;
+    // 4) 日付未確定の一覧（手で日付を入れた分は除く）
+    const placed = new Set((await db.allDays()).flatMap(d => (d.stops || []).map(x => x.id)));
+    const und = { stops: (u.undated || []).filter(st => st && ID_RE.test(st.id) && !placed.has(st.id)).map(st => ({ ...unkoStop(st, ''), img: String(st.img || ''), why: String(st.why || '') })),
+      images: u.images.filter(im => im && ID_RE.test(im.id) && !(im.dates || []).some(d => DATE_RE.test(d)) && !(u.undated || []).some(st => st && st.img === im.id))
+        .map(im => ({ img: im.id, name: String(im.orig_name || im.id), memo: String(im.memo || ''), placeHint: String(im.place_hint || '') })) };
+    await db.setMeta('unkoUndated', und);
+    out.textContent = `運行記録を取り込みました\n積み降ろし: ${nStops} 件（${nDays} 日）・そのうち訪問に結び付けた ${nLinked} 件` + (nFixed ? `\n日付を直した・外した分: ${nFixed} 件` : '') + `\n日付未確定: 積み降ろし ${und.stops.length} 件・画像 ${und.images.length} 枚（日報タブの上に一覧）\n登録した場所: 新しく ${nPlaces} か所\n添付した画像: ${nFiles} 件` + (noImg.length ? `\n⚠ zip に入っていなかった画像: ${noImg.length} 件（${noImg.slice(0, 5).join('、')}${noImg.length > 5 ? ' ほか' : ''}）` : '') + `\n結び付かなかったものは、その日の「積み降ろし」から訪問を選んで結び付けられます。`;
     status(noImg.length ? '運行記録を取り込みました（欠けた画像あり・結果を見てください）' : '運行記録を取り込みました', noImg.length ? 9000 : undefined);
-    renderPlaces(); renderWaitTable(); await loadDay(S.date); renderDataInfo();
+    renderPlaces(); renderWaitTable(); await loadDay(S.date); renderDataInfo(); renderUndated();
     return true;
   } catch (err) { out.textContent = '取り込めませんでした: ' + err.message; return false; }
 }
@@ -1173,7 +1281,8 @@ async function renderDataInfo() {
   const days = await db.allDays(); const files = await db.allFiles();
   const nEv = days.reduce((n, d) => n + (d.events || []).length, 0), nStops = days.reduce((n, d) => n + (d.stops || []).length, 0);
   const dates = days.map(d => d.date).sort();
-  $('#dataInfo').textContent = `入っているデータ: 日報 ${days.length} 日（${dates[0] || '-'} 〜 ${dates[dates.length - 1] || '-'}）・出来事 ${nEv} 件・積み降ろし ${nStops} 件・添付 ${files.length} 件・スポット ${S.spots.length} 件`;
+  $('#dataInfo').textContent = `入っているデータ: 日報 ${days.length} 日（${dates[0] || '-'} 〜 ${dates[dates.length - 1] || '-'}）・出来事 ${nEv} 件・積み降ろし ${nStops} 件・添付 ${files.length} 件・スポット ${S.spots.length} 件` + await (async () => { const u = await db.getMeta('unkoUndated'); const n = (u?.stops?.length || 0) + (u?.images?.length || 0); return n ? `・日付未確定 ${n} 件` : ''; })();
+  renderUndated();
 }
 
 // ---------- 起動 ----------

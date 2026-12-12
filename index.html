@@ -30,6 +30,7 @@
       <button id="todayBtn" class="sub">今日</button>
     </div>
     <div id="dataInfo" class="hint"></div>
+    <div id="driveBar" class="drivebar" hidden><span id="driveMsg"></span> <button id="driveBtn" class="sub" hidden></button></div>
     <div id="daySummary" class="summary"></div>
     <div class="row"><button id="nearBtnDiary" class="sub">📍 近くの大型OK</button></div>
 
@@ -113,6 +114,17 @@
     <div class="row">
       <button id="reloadSpots" class="sub">サーバーから読み込み直す</button>
       <label class="filebtn sub">ファイルから取り込む（spots.json）<input type="file" id="spotFile" accept=".json,application/json" hidden></label>
+    </div>
+
+    <div id="phoneBox" hidden>
+      <h2>スマホへ（自動）</h2>
+      <p class="hint">この PC で開いているあいだ、日報が変わるとスマホ用ファイル（添付なし・スポット入り）を Google ドライブの truck-diary フォルダに自動で置き直します。スマホのアプリは開くたびにそれを読みます。</p>
+      <div class="hint" id="phoneInfo"></div>
+    </div>
+    <div id="driveSettings" hidden>
+      <h2>Google ドライブから自動で読み込む</h2>
+      <p class="hint" id="driveState"></p>
+      <div class="row"><button id="driveOff" class="sub" hidden>ドライブとのつながりを切る</button></div>
     </div>
 
     <h2>バックアップ</h2>

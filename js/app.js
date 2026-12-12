@@ -1,6 +1,7 @@
 import * as db from './db.js';
 import { parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine } from './timeline.js';
 import { createZip, createZipDeflate, readZip } from './zip.js';
+import * as drive from './drive.js';
 import { checkDay, fmtMin, matchPlace, stopTimes, waitByShipper, suggestVisit, RULES } from './rules.js';
 import { makeXlsx } from './xlsx.js';
 
@@ -780,7 +781,10 @@ $('#backupShare').addEventListener('click', async () => {
 
 // 復元: 日報は「出来事を足し合わせ、メモは新しいほう」、添付は無いものだけ足す。消すことはしない。
 $('#restoreFile').addEventListener('change', async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const f = e.target.files[0]; e.target.value = ''; if (f) await restoreBackup(f);
+});
+// auto: ドライブからの自動読み込み（確認を出さない）。戻り値: 結果の文（失敗は throw ではなく null）
+async function restoreBackup(f, auto = false) {
   const out = $('#restoreResult'); out.textContent = '読み込み中…';
   try {
     const entries = await readZip(f); const map = new Map(entries.map(z => [z.name, z]));
@@ -826,7 +830,7 @@ $('#restoreFile').addEventListener('change', async e => {
       if (!data || (x.size != null && data.length !== x.size)) { missing.push(`${x.date} ${x.name}`); continue; }
       outFiles.push({ id: x.id, date: x.date, name: String(x.name), type: String(x.type || 'application/octet-stream'), size: data.length, addedAt: x.addedAt, blob: new Blob([data], { type: x.type }) });
     }
-    if (missing.length && !confirm(`バックアップの中で欠けている・壊れている添付が ${missing.length} 件あります:\n${missing.slice(0, 10).join('\n')}\n\nそれ以外を復元しますか？`)) { out.textContent = '復元を中止しました（何も変更していません）'; return; }
+    if (missing.length && !auto && !confirm(`バックアップの中で欠けている・壊れている添付が ${missing.length} 件あります:\n${missing.slice(0, 10).join('\n')}\n\nそれ以外を復元しますか？`)) { out.textContent = '復元を中止しました（何も変更していません）'; return; }
     await db.bulkPut(outDays, outFiles);
     let spotMsg = '';  // スポット入り（スマホ用）のときは、端末に無いか古ければ入れ替える
     if (m.spots && Array.isArray(m.spots.spots) && m.spots.spots.length) {
@@ -844,8 +848,9 @@ $('#restoreFile').addEventListener('change', async e => {
     }
     out.textContent = `復元しました（${m.exportedAt?.slice(0, 16).replace('T', ' ')} のバックアップ）\n日報: 新しく ${nNew} 日・合わせた ${nMerged} 日\n添付: 新しく ${outFiles.length} 件（同じものはそのまま）` + spotMsg + (missing.length ? `\n⚠ 欠けていて復元できなかった添付: ${missing.length} 件\n${missing.join('\n')}` : '');
     await loadDay(S.date); renderDataInfo();
-  } catch (err) { out.textContent = '復元できませんでした: ' + err.message; }
-});
+    return out.textContent;
+  } catch (err) { out.textContent = '復元できませんでした: ' + err.message; return null; }
+}
 
 // ---------- driver_confirmed.json ----------
 $('#exportDriver').addEventListener('click', async () => {
@@ -1042,6 +1047,7 @@ async function backupReminder() {
 async function autoLoadLocal() {
   let man;
   try { const r = await fetch('local/manifest.json', { cache: 'no-store' }); if (!r.ok) return; man = await r.json(); } catch { return; }
+  S.local = true; $('#phoneBox').hidden = false;
   const run = async () => {
     for (const k of ['timeline', 'unko']) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）
       const src = man[k]; if (!src || !src.url) continue;
@@ -1057,6 +1063,68 @@ async function autoLoadLocal() {
   // 同じアプリを 2 つのタブで開いても、取り込みは 1 回ずつ
   if (navigator.locks) await navigator.locks.request('truck-diary-auto', run); else await run();
 }
+// PC: 中身が変わっていたら、スマホ用ファイルを作って Google ドライブの truck-diary フォルダに置く（serve_app.py 経由。この PC だけ）
+let exporting = false;
+async function phoneExport() {
+  if (!S.local || exporting) return;
+  const rev = localStorage.getItem('td-rev') || '0';
+  if (rev === localStorage.getItem('td-exported')) return;
+  exporting = true;
+  try {
+    const b = await buildBackup(true);
+    const r = await fetch('local/phone', { method: 'POST', headers: { 'X-Truck-Diary': '1', 'Content-Type': 'application/zip' }, body: b.blob });
+    if (!r.ok) throw new Error(await r.text());
+    const j = await r.json();
+    localStorage.setItem('td-exported', rev);
+    $('#phoneInfo').textContent = `スマホ用ファイルを更新しました: ${j.path}（${fmtSize(b.blob.size)}・${new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}）`;
+  } catch (e) { $('#phoneInfo').textContent = 'スマホ用ファイルを書けませんでした: ' + e.message; }
+  finally { exporting = false; }
+}
+
+// スマホなど: Google ドライブのスマホ用ファイルを読む
+async function driveSync(token) {
+  const bar = $('#driveBar');
+  try {
+    bar.hidden = false; $('#driveMsg').textContent = 'ドライブを確認中…'; $('#driveBtn').hidden = true;
+    const f = await drive.findLatest(token);
+    if (!f) { $('#driveMsg').textContent = 'ドライブにスマホ用ファイル（truck-diary_スマホ用…zip）がありません。PC でアプリを開くと作られます'; return; }
+    const last = await db.getMeta('driveLoaded');
+    const when = new Date(f.modifiedTime).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    if (last && last >= f.modifiedTime) { $('#driveMsg').textContent = `ドライブと同じです（${when} の分）`; return; }
+    $('#driveMsg').textContent = `ドライブから読み込み中…（${when} の分・${fmtSize(Number(f.size) || 0)}）`;
+    const file = await drive.download(f, token);
+    const res = await restoreBackup(file, true);
+    if (!res) throw new Error($('#restoreResult').textContent);
+    await db.setMeta('driveLoaded', f.modifiedTime);
+    $('#driveMsg').textContent = `ドライブから読み込みました（${when} の分）`;
+    status('ドライブの最新を読み込みました', 6000);
+  } catch (e) { $('#driveMsg').textContent = e.message; $('#driveBtn').hidden = false; $('#driveBtn').textContent = 'ドライブから読み込む'; }
+}
+async function driveStart() {
+  if (S.local || !drive.driveEnabled()) return;
+  $('#driveSettings').hidden = false;
+  const on = await db.getMeta('driveOn');
+  renderDriveSettings(on);
+  const tok = on && drive.savedToken();
+  if (tok) return driveSync(tok);
+  const bar = $('#driveBar'); bar.hidden = false; $('#driveBtn').hidden = false;
+  $('#driveBtn').textContent = on ? 'ドライブから最新を読み込む' : 'Google ドライブとつなぐ（最初の1回だけ）';
+  $('#driveMsg').textContent = on ? 'サインインの期限（1時間）が切れています。' : 'つなぐと、PC の日報がドライブ経由で入ります。';
+}
+function renderDriveSettings(on) {
+  $('#driveState').textContent = on ? 'つないであります。開くたびにドライブの最新を確認します（サインインは1時間有効。切れたら日報タブのボタンを1回押す）。' : 'まだつないでいません。';
+  $('#driveOff').hidden = !on;
+}
+$('#driveBtn').addEventListener('click', async () => {
+  try {
+    const on = await db.getMeta('driveOn');
+    const tok = await drive.signIn(on ? '' : 'consent');
+    await db.setMeta('driveOn', true); renderDriveSettings(true);
+    await driveSync(tok);
+  } catch (e) { $('#driveMsg').textContent = e.message; }
+});
+$('#driveOff').addEventListener('click', async () => { drive.signOut(); await db.setMeta('driveOn', false); renderDriveSettings(false); $('#driveBar').hidden = true; });
+
 async function renderDataInfo() {
   const days = await db.allDays(); const files = await db.allFiles();
   const nEv = days.reduce((n, d) => n + (d.events || []).length, 0), nStops = days.reduce((n, d) => n + (d.stops || []).length, 0);
@@ -1073,6 +1141,11 @@ async function start() {
   await renderDataInfo();
   await autoLoadLocal();
   await renderDataInfo();
+  if (S.local) {  // PC: スマホ用ファイルを最新に保つ（起動時・画面を離れたとき・5分ごと）
+    phoneExport();
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') phoneExport(); });
+    setInterval(phoneExport, 5 * 60000);
+  } else driveStart();
   const mp = $('#monthPick'); if (mp) mp.value = today().slice(0, 7);
   const h = location.hash.slice(1);
   if (['map', 'list', 'settings'].includes(h)) showTab(h);

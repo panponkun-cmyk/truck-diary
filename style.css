@@ -120,3 +120,5 @@ table.tbl td.n { text-align: right; font-variant-numeric: tabular-nums; }
   #printArea .day { page-break-inside: avoid; }
   @page { size: A4; margin: 12mm; }
 }
+
+.drivebar { margin: 6px 0; padding: 8px 10px; border: 1px solid #2e75b6; border-radius: 8px; font-size: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

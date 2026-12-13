@@ -184,7 +184,7 @@ export function suggestVisit(stop, visits, used = new Set()) {
 // 判定（確実・たぶん…）とは別の参考情報で、画像判定の代わりではない。
 const OSM_LABELS = { 'トレーラー目安': 'big', '10t目安': 'mid', '小さい': 'small', '制限あり': 'ng', '立体・地下': 'multi', '近隣のみ': 'near' };
 export function osmInfo(o) {
-  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  if (!o || typeof o !== 'object' || Array.isArray(o) || typeof o.label !== 'string') return null;
   const cls = Object.prototype.hasOwnProperty.call(OSM_LABELS, o.label) ? OSM_LABELS[o.label] : null;
   if (!cls) return null;
   const clip = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');

@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine } from './timeline.js';
 import { createZip, createZipDeflate, readZip, crc32 } from './zip.js';
 import * as drive from './drive.js';
-import { checkDay, fmtMin, matchPlace, stopTimes, waitByShipper, suggestVisit, RULES } from './rules.js';
+import { checkDay, fmtMin, matchPlace, stopTimes, waitByShipper, suggestVisit, osmInfo, RULES } from './rules.js';
 import { makeXlsx } from './xlsx.js';
 
 // ---------- 小道具 ----------
@@ -134,7 +134,15 @@ function spotHtml(s, withDist) {
   return `<div class="name"><span class="badge b-${esc(s.conf)}">${esc(s.conf)}</span><span class="badge b-kind">${esc(s.kind)}</span>${esc(s.name)}${dist}</div>
     <div class="addr">${esc(s.addr)}${s.approx ? '（地図の位置はおおよそ）' : ''}${s.lat == null ? '（座標なし）' : ''}</div>
     ${s.driver ? `<div class="addr">🚛 実際に停めた: ${esc(s.driver)}</div>` : ''}
-    <div class="basis">${esc(s.basis)}${s.checked ? `（確認日 ${esc(s.checked)}）` : ''}</div>`;
+    <div class="basis">${esc(s.basis)}${s.checked ? `（確認日 ${esc(s.checked)}）` : ''}</div>${osmHtml(s)}`;
+}
+// OSM 駐車場チェックの目安（参考。判定とは別）。OSM のデータを使うので、出典を必ず付ける（ODbL）
+function osmHtml(s) {
+  const o = osmInfo(s.osm);
+  if (!o) return '';
+  return `<div class="osm"><span class="badge o-${o.cls}">OSM目安: ${esc(o.label)}</span>${o.conf ? `<span class="hint">確からしさ ${esc(o.conf)}</span>` : ''}${o.photo ? '<span class="badge o-photo">📷写真で要確認</span>' : ''}
+    <div class="osmwhy">${esc(o.why)}${o.flags.map(f => `<br>・${esc(f)}`).join('')}</div>
+    <div class="osmsrc">OSM の駐車場の形からの目安で、実際に停められるかとは別です。<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></div></div>`;
 }
 function spotActs(s) {
   const url = s.url || (s.lat != null ? gmapsPoint(s.lat, s.lng) : '');
@@ -185,7 +193,7 @@ function locateOnMap() {
     S.meMarker = L.circleMarker([S.myPos.lat, S.myPos.lng], { radius: 8, color: '#fff', weight: 3, fillColor: '#2e75b6', fillOpacity: 1 }).addTo(S.map);
   }, err => status('現在地を取得できません（' + (window.isSecureContext ? err.message : 'https か localhost で開いたときだけ使えます') + '）', 8000), { enableHighAccuracy: true, timeout: 15000 });
 }
-function popupHtml(s) { return `<div>${spotHtml(s).replace('class="basis"', 'class="pb"')}<div class="acts" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${spotActs(s).replace(/<button class="mini sub" data-act="spotOnMap"[^>]*>地図<\/button>/, '')}</div></div>`; }
+function popupHtml(s) { return `<div>${spotHtml(s).replace('class="basis"', 'class="pb"').replace('class="osm"', 'class="osm pb"')}<div class="acts" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${spotActs(s).replace(/<button class="mini sub" data-act="spotOnMap"[^>]*>地図<\/button>/, '')}</div></div>`; }
 function drawSpots() {
   if (!S.map) return;
   S.spotLayer.clearLayers();

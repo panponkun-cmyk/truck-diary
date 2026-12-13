@@ -1,6 +1,6 @@
 // オフラインでも開けるようにするための Service Worker。
 // 画面の部品は先に保存、スポットのデータはネット優先（つながらなければ保存分）、地図のタイルは見た分だけ保存。
-const VER = 'v16';
+const VER = 'v17';
 const SHELL = `shell-${VER}`, TILES = 'tiles', MAX_TILES = 3000;
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'js/app.js', 'js/db.js', 'js/timeline.js', 'js/zip.js', 'js/rules.js', 'js/xlsx.js', 'js/drive.js'];

@@ -179,3 +179,20 @@ export function suggestVisit(stop, visits, used = new Set()) {
   }
   return best ? best.v : null;
 }
+
+// OSM 駐車場チェックの目安（spots.json の各スポットの "osm"）。表示用に整える。取り込んだファイルも通るので、決まった形だけ通す。
+// 判定（確実・たぶん…）とは別の参考情報で、画像判定の代わりではない。
+const OSM_LABELS = { 'トレーラー目安': 'big', '10t目安': 'mid', '小さい': 'small', '制限あり': 'ng', '立体・地下': 'multi', '近隣のみ': 'near' };
+export function osmInfo(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const cls = Object.prototype.hasOwnProperty.call(OSM_LABELS, o.label) ? OSM_LABELS[o.label] : null;
+  if (!cls) return null;
+  const clip = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+  return {
+    label: o.label, cls,
+    why: clip(o.why, 200),
+    conf: ['高', '中', '低'].includes(o.conf) ? o.conf : '',
+    flags: (Array.isArray(o.flags) ? o.flags : []).filter(f => typeof f === 'string' && f).slice(0, 6).map(f => f.slice(0, 120)),
+    photo: o.photo_check === 'A' || o.photo_check === 'B',
+  };
+}

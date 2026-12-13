@@ -129,3 +129,12 @@ table.tbl td.n { text-align: right; font-variant-numeric: tabular-nums; }
 .undated .urow img { width: 72px; height: 72px; object-fit: cover; border-radius: 4px; cursor: zoom-in; flex: none; }
 .undated .urow .ubody { flex: 1; min-width: 0; font-size: 13px; word-break: break-all; }
 .undated .urow input[type=date] { font-size: 14px; }
+
+/* OSM 駐車場チェックの目安（参考） */
+.osm { margin-top: 6px; padding: 5px 8px; border-left: 3px solid var(--line); background: rgba(127,127,127,.07); border-radius: 4px; font-size: 13px; }
+.osm .badge { margin-right: 6px; }
+.o-big { background: #1b7f4b; } .o-mid { background: #3d7ea6; } .o-small { background: #8a6d1f; } .o-ng { background: #b3261e; } .o-multi { background: #7b5ea7; } .o-near { background: #777; } .o-photo { background: #c26a00; }
+.osmwhy { color: var(--sub); }
+.osmsrc { font-size: 11px; color: var(--sub); margin-top: 2px; }
+.osmsrc a { color: inherit; }
+.leaflet-popup-content .osm.pb { max-height: none; font-size: 12px; }

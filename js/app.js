@@ -1,10 +1,10 @@
 import * as db from './db.js';
-import { parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine, isVehicle } from './timeline.js';
+import { parseTimeline, applyLog, dropStale, parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine, isVehicle } from './timeline.js';
 import { createZip, createZipDeflate, readZip, crc32 } from './zip.js';
 import * as drive from './drive.js';
-import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, osmInfo, RULES } from './rules.js';
+import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, osmInfo, RULES, REGIONS, regionOf } from './rules.js';
 import { makeXlsx } from './xlsx.js';
-import { bumpMemo, hasContent, mergeDel, mergePlaces, fileAlive, stampOld, toWire, fromWire } from './sync.js';
+import { bumpMemo, hasContent, mergeDel, mergePlaces, fileAlive, stampOld, toWire, fromWire, USER_FIELDS } from './sync.js';
 
 // ---------- 小道具 ----------
 const $ = s => document.querySelector(s);
@@ -36,7 +36,7 @@ function gmapsPoint(lat, lng, placeId) {
 const SEM_JA = { HOME: '自宅', INFERRED_HOME: '自宅（推定）', WORK: '職場', INFERRED_WORK: '職場（推定）', SEARCHED_ADDRESS: '検索した住所', ALIASED_LOCATION: '登録した場所' };
 
 // ---------- 状態 ----------
-const KINDS = ['コンビニ', '温泉施設', 'コインシャワー', 'エネクスフリート（給油・シャワー）'];
+const KINDS = ['コンビニ', '道の駅', 'SA・PA', '温泉施設', 'コインシャワー', 'エネクスフリート（給油・シャワー）', 'スタンド（給油・シャワー）', 'ネットカフェ', '飲食店・その他'];
 const S = { names: {},
   spots: [], spotsById: new Map(), spotsMeta: null,
   date: today(), day: null, myPos: null,
@@ -45,7 +45,6 @@ const S = { names: {},
   map: null, spotLayer: null, dayLayer: null, urls: [],
 };
 const CONFS = ['確実', 'たぶん', '不明', '不可'];
-const REGIONS = ['北関東', '関東', '中部', '近畿', '中国', '四国', '九州'];
 
 // ---------- 画面の切り替え ----------
 const TABS = ['diary', 'calendar', 'spots', 'settings'];
@@ -77,7 +76,7 @@ function setSpots(data) {
   S.spots = (data.spots || []).filter(s => s && typeof s === 'object').map(s => {
     const lat = numOrNull(s.lat, -90, 90), lng = numOrNull(s.lng, -180, 180), ok = lat != null && lng != null;
     const str = k => (s[k] == null ? '' : String(s[k]));  // 項目が欠けたファイルでも一覧・並べ替えが止まらないように
-    return { ...s, id: str('id'), name: str('name'), kind: str('kind'), pref: str('pref'), region: str('region'), addr: str('addr'), conf: str('conf') || '不明',
+    return { ...s, id: str('id'), name: str('name'), kind: str('kind'), pref: str('pref'), region: regionOf(str('pref')), addr: str('addr'), conf: str('conf') || '不明',
       basis: str('basis'), checked: str('checked'), driver: str('driver'), place_id: str('place_id'),
       lat: ok ? lat : null, lng: ok ? lng : null, url: /^https:\/\//i.test(s.url || '') ? s.url : '' };
   });
@@ -101,7 +100,7 @@ async function loadSpots(force = false) {
 }
 function kindPass(s) {
   const kinds = S.filter.kind;
-  return !KINDS.includes(s.kind) || kinds.has(s.kind) || (s.has_shower === true && kinds.has('コインシャワー'));
+  return !KINDS.includes(s.kind) || kinds.has(s.kind) || (s.has_shower === true && kinds.has('コインシャワー')) || (s.has_bath === true && kinds.has('温泉施設'));
 }
 function spotPass(s) {
   const f = S.filter;
@@ -113,7 +112,7 @@ function spotPass(s) {
 }
 function filteredSpots() { return S.spots.filter(spotPass); }
 
-const KIND_LABEL = { コインシャワー: 'シャワー', 'エネクスフリート（給油・シャワー）': 'エネクスフリート' };
+const KIND_LABEL = { コインシャワー: 'シャワー', 'エネクスフリート（給油・シャワー）': 'エネクスフリート', 'スタンド（給油・シャワー）': 'スタンド', '飲食店・その他': '食堂ほか' };
 function renderFilters() {
   const chip = (cls, v, on, text) => `<label><input type="checkbox" class="vh ${cls}" value="${v}" ${on ? 'checked' : ''}>${text}</label>`;
   $$('.filters').forEach(el => (el.innerHTML = `
@@ -282,8 +281,8 @@ function visitLabel(e) {
 /** 場所の住所と種類。Google で調べた場所なら Google の住所（近いだけの別の店の種類は出さない） */
 function visitSub(e) {
   const g = e.placeId && S.names[e.placeId], s = e.spotId && S.spotsById.get(e.spotId);
-  if (g) return [s && s.place_id === e.placeId && s.kind, g.a !== visitLabel(e) && g.a];
-  return [s && s.kind, e.address];
+  if (g) return [s && s.place_id === e.placeId && s.kind, !g.n && g.p === visitLabel(e) ? 'Google マップから消えた場所。近くの住所を出しています' : g.a !== visitLabel(e) && g.a];
+  return [s && s.kind, e.address, e.log && !e.label && / 付近$/.test(e.name) && '店の名前は、Google の記録が来たら入ります'];
 }
 
 async function loadDay(date) {
@@ -364,7 +363,7 @@ function renderDay() {
     const st = byKey.get(e.key); if (st) byKey.delete(e.key);
     return { at: e.start, html: `<div class="v ${st ? 'stop' : ''}" data-row="${esc(e.key)}"><div class="t">${hm(e.start, S.date)}${e.end ? `<small>〜${hm(e.end, S.date)}</small>` : ''}</div>
       <div><button class="body" data-act="evMenu" data-k="${esc(e.key)}"><span class="name">${esc(noName(e) ? '名前のない場所' : visitLabel(e))}</span>
-        <span class="hint">${e.hidden ? '<span class="tag">隠した場所</span>' : ''}${e.parked ? '<span class="tag ok">大型で停められた</span>' : ''}${[e.end && `${durJa(mins(e.start, e.end))}いた`, ...visitSub(e), noName(e) && 'さわると名前を付けられます', e.manual && '手で入れた場所'].filter(Boolean).map(esc).join('、')}</span>
+        <span class="hint">${e.hidden ? '<span class="tag">隠した場所</span>' : ''}${e.parked ? '<span class="tag ok">大型で停められた</span>' : ''}${e.log ? '<span class="tag">位置記録</span>' : ''}${[e.end && `${durJa(mins(e.start, e.end))}いた`, ...visitSub(e), noName(e) && 'さわると名前を付けられます', e.manual && '手で入れた場所'].filter(Boolean).map(esc).join('、')}</span>
         ${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</button>${st ? stopLine(st) : ''}</div></div>` };
   });
   const linked = new Set(rows.length ? shown.filter(e => e.type === 'visit').map(e => e.key) : []);
@@ -488,8 +487,9 @@ async function addNames(o) {
   const next = { ...((await db.getMeta('gnames')) || {}) }; let n = 0;  // 別のタブで入った分を消さないように、保存してあるほうに足す
   for (const [k, v] of Object.entries(o && typeof o === 'object' ? o : {})) {
     if (!/^[A-Za-z0-9_-]{10,300}$/.test(k) || !v || typeof v.n !== 'string') continue;
-    const x = { n: v.n.slice(0, 200), a: String(v.a || '').slice(0, 300) };
-    if (!Object.hasOwn(next, k) || next[k].n !== x.n || next[k].a !== x.a) { next[k] = x; n++; }
+    const near = v.p || (!v.n && Object.hasOwn(next, k) && !next[k].n && next[k].p);  // 前の版の端末から p なしで戻ってきても消さない
+    const x = { n: v.n.slice(0, 200), a: String(v.a || '').slice(0, 300), ...(near ? { p: String(near).slice(0, 200) } : {}) };
+    if (!Object.hasOwn(next, k) || next[k].n !== x.n || next[k].a !== x.a || (next[k].p || '') !== (x.p || '')) { next[k] = x; n++; }
   }
   if (n) await db.setMeta('gnames', next);
   S.names = next;
@@ -805,7 +805,7 @@ async function importTimeline(files, auto = false) {
   const { events, track, notes } = await readTimelineFiles(files);
   const byDay = groupByDay(events), trackByDay = groupTrackByDay(track);
   const dates = [...new Set([...byDay.keys(), ...trackByDay.keys()])].sort();
-  let nNew = 0, nUpd = 0, nDays = 0, nMatch = 0;
+  let nNew = 0, nUpd = 0, nDays = 0, nMatch = 0, nFix = 0;
   for (const date of dates) {
     if (nDays % 50 === 0) status(`日報に書き込み中… ${nDays}/${dates.length} 日`, 0);
     const day = (await db.getDay(date)) || { date, memo: '', events: [] }; const nBefore = day.events.length, tBefore = (day.track || []).length;
@@ -817,6 +817,7 @@ async function importTimeline(files, auto = false) {
       if (old) {  Object.assign(old, e, { key, label: old.label, note: old.note, parked: old.parked, parkedAt: old.parkedAt, hidden: old.hidden }); nUpd++; }
       else { const ne = { ...e, key }; day.events.push(ne); idx.set(key, ne); nNew++; }
     }
+    if (auto && dropStale(day, new Set((byDay.get(date) || []).map(eventKey)), nowIso(), USER_FIELDS)) { fixStopLinks(day); nFix++; }
     day.events.sort((a, b) => a.start.localeCompare(b.start));
     const tr = trackByDay.get(date);
     if (tr) {  // 同じ時刻の点は 1 つにまとめる（取り込み直しても増えない）
@@ -829,9 +830,26 @@ async function importTimeline(files, auto = false) {
   out.textContent = (nDays ? `${nDays.toLocaleString()} 日分（${dates[0].replaceAll('-', '/')} から ${dates[dates.length - 1].replaceAll('-', '/')}）を入れました。新しい記録は ${nNew.toLocaleString()} 件です。\n` : '入れられる記録がありませんでした。\n') + notes.join('\n');
   status(nDays ? `Google マップの記録を ${nDays.toLocaleString()} 日分入れました` : 'このファイルには、入れられる記録がありませんでした', 8000);
   if (auto) await refreshDay(); else if (dates.length) await loadDay(dates.includes(S.date) ? S.date : dates[dates.length - 1]);
-  if (!auto && nDays) changed(); S.unsent = !S.local && (await buildUnsent()); renderSync();
+  if ((!auto && nDays) || (auto && (nNew || nFix))) changed(); S.unsent = !S.local && (await buildUnsent()); renderSync();
   askPersist(); renderDataInfo();
   return nDays;
+}
+/** スマホの位置記録（ZunLogger）を入れる。Google のタイムラインの続きの分だけが入っている */
+async function importLog(f) {
+  await flushMemo();
+  const r = parseTimeline(JSON.parse(await f.text())), byDay = groupByDay(r.events), tracks = groupTrackByDay(r.track);
+  const old = (await db.allDays()).filter(d => (d.events || []).some(e => e.log)).map(d => d.date); let n = 0;
+  for (const date of new Set([...old, ...byDay.keys(), ...tracks.keys()])) {
+    const day = (await db.getDay(date)) || { date, memo: '', events: [] };
+    let ch = applyLog(day, byDay.get(date) || [], nowIso(), USER_FIELDS);
+    const seen = new Map((day.track || []).map(p => [p.join(','), p])), had = seen.size;
+    for (const p of tracks.get(date) || []) seen.set(p.join(','), p);
+    if (seen.size !== had) { day.track = [...seen.values()].sort((a, b) => a[2] - b[2]); ch = true; }
+    if (!ch) continue;
+    fixStopLinks(day); await db.putDay(day); n++;
+  }
+  if (n) { changed(); await refreshDay(); renderDataInfo(); }
+  return true;
 }
 $('#tlFiles').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importTimeline(f).catch(err => status('入れられませんでした: ' + err.message, 9000)); });
 
@@ -1130,13 +1148,15 @@ async function renderUndated() {
   const nS = und?.stops?.length || 0, nI = und?.images?.length || 0;
   box.hidden = !(nS + nI);
   if (box.hidden) return;
-  $('#undatedSum').textContent = `日付が分からない運行記録（${nS + nI} 件）`;
+  const guide = x => x.kind === 'その他' && !x.time && !x.cargo || /^始業/.test(x.timeNote || '');  // 積み降ろしでなく、場所の案内
+  const nG = nI + und.stops.filter(guide).length, nU = nS + nI - nG;
+  $('#undatedSum').textContent = [nU && `日付が分からない運行記録（${nU} 件）`, nG && `日付のない場所の案内（${nG} 件）`].filter(Boolean).join('・');
   for (const u of S.undUrls || []) URL.revokeObjectURL(u); S.undUrls = [];
   const files = new Map((await db.allFiles()).filter(f => f.id.startsWith('u')).map(f => [f.id.slice(1, 17), f]));
   const thumb = img => { const f = files.get(img); if (!f) return ''; const u = URL.createObjectURL(f.blob); S.undUrls.push(u); return `<button class="img" data-act="undImg" aria-label="画像を大きく見る"><img src="${u}" alt="" width="84" height="84" loading="lazy"></button>`; };
   $('#undatedList').innerHTML = und.stops.map((x, i) => `<div class="urow">${thumb(x.img)}<div class="ubody">
       <b>${esc(x.kind)}</b> ${esc(x.company)}<br>${esc(x.address)}${x.time ? `<br>時刻 ${esc(x.time)}` : ''}${x.timeNote ? `<br>${esc(x.timeNote)}` : ''}${x.cargo ? `<br>荷物 ${esc(x.cargo)}` : ''}
-      <div class="hint">決まらなかった理由: ${esc(x.why)}</div>
+      <div class="hint">${guide(x) ? '場所の案内です。積み降ろしの記録ではないので、日付はありません' : `決まらなかった理由: ${esc(x.why)}`}</div>
       <input type="date" aria-label="日付" data-und="${i}"> <button class="mini" data-act="undPut" data-i="${i}">この日に入れる</button></div></div>`).join('')
     + und.images.map((x, i) => `<div class="urow">${thumb(x.img)}<div class="ubody"><b>画像</b> ${esc(x.name)}${x.placeHint ? `<br>${esc(x.placeHint)}` : ''}${x.memo ? `<br>${esc(x.memo)}` : ''}
       <div class="hint">積み降ろしの行が無く、紙に日付も無い画像です</div>
@@ -1339,20 +1359,20 @@ $('#syncNow').addEventListener('click', () => syncNow());
 function syncNow() { return S.local ? pcSync(true) : phoneSync(true); }
 
 // ---- PC 側 ----
-const srcOrder = k => k === 'names' ? -1 : k.startsWith('timeline') ? 0 : k === 'unko' ? 1 : 2;
+const srcOrder = k => k === 'names' ? -1 : k.startsWith('timeline') ? 0 : k === 'zunlog' ? 0.5 : k === 'unko' ? 1 : 2;
 const failed = new Set();  // この画面で読めなかったファイル（変わるまで読み直さない）
 async function autoLoadLocal() {
   let man;
-  try { const r = await fetch('local/manifest.json', { cache: 'no-store' }); if (!r.ok) return false; man = await r.json(); } catch { return false; }
+  try { const r = await fetch('local/manifest.json?log=1', { cache: 'no-store' }); if (!r.ok) return false; man = await r.json(); } catch { return false; }
   S.local = true;
   const run = async () => {
     const keys = Object.keys(man).sort((a, b) => srcOrder(a) - srcOrder(b) || a.localeCompare(b));
     for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
       const phone = k.startsWith('fromphone'), meta = phone ? 'auto_fp_' + src.name : 'auto_' + k;
-      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d3' : '');  // d3: 日付の決め方を変えた版で取り込み直す
+      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d3' : k === 'names' ? '|p1' : k.startsWith('timeline') ? '|t1' : '');  // d3: 日付の決め方、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
       if (failed.has(sig) || (await db.getMeta(meta)) === sig) continue;
-      await busy(phone ? 'スマホの分を受け取り中…' : k === 'unko' ? '運行記録を読み込み中…' : 'タイムラインを読み込み中…');
+      await busy(phone ? 'スマホの分を受け取り中…' : k === 'zunlog' ? 'スマホの位置記録を読み込み中…' : k === 'unko' ? '運行記録を読み込み中…' : 'タイムラインを読み込み中…');
       const r = await fetch(src.url, { cache: 'no-store' }); if (!r.ok) { failed.add(sig); continue; }
       const f = new File([await r.blob()], src.name);
       let ok;
@@ -1363,7 +1383,7 @@ async function autoLoadLocal() {
           await db.setMeta('acks', acks); await db.setMeta('phoneBack', res.m.exportedAt); changed(); status('スマホで書いた分が入りました', 6000);
         }
       } else if (k === 'names') { if (await addNames(JSON.parse(await f.text()))) { changed(); renderDay(); } ok = true; }
-      else ok = k === 'unko' ? await importUnko(f) : (await importTimeline([f], true)) > 0;
+      else ok = k === 'zunlog' ? await importLog(f) : k === 'unko' ? await importUnko(f) : (await importTimeline([f], true)) > 0;
       if (ok) await db.setMeta(meta, sig); else { failed.add(sig); Y.err = `「${src.name}」を読めませんでした。`; }
     }
   };
@@ -1487,7 +1507,7 @@ async function start() {
   await loadSpots();
   await loadPlaces();
   // この PC のアプリか、スマホ（公開ページ）かを先に見分ける
-  try { S.local = (await fetch('local/manifest.json', { cache: 'no-store' })).ok; } catch { S.local = false; }
+  try { S.local = (await fetch('local/manifest.json?log=1', { cache: 'no-store' })).ok; } catch { S.local = false; }
   if (!(await db.getMeta('stamped'))) {  // 前の版で手直しした分に印を付ける（1 回だけ）
     const since = S.local ? null : await db.getMeta('phoneSince');
     await db.stampAll(S.dev, since);

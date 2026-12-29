@@ -52,7 +52,7 @@ function fromSemanticSegments(segs) {
       const c = s.visit.topCandidate || {};
       const p = parseLatLng(c.placeLocation);
       if (!p || !start) continue;
-      out.push({ type: 'visit', start, end, lat: p.lat, lng: p.lng, placeId: c.placeId || c.placeID || '', name: '', address: '',
+      out.push({ type: 'visit', start, end, lat: p.lat, lng: p.lng, placeId: c.placeId || c.placeID || '', name: typeof c.name === 'string' ? c.name.slice(0, 200) : '', address: '',
         semanticType: c.semanticType || '', hierarchy: s.visit.hierarchyLevel ?? 0 });
     } else if (s.activity) {
       const a = s.activity; const c = a.topCandidate || {};
@@ -247,6 +247,50 @@ export function groupTrackByDay(track) {
 export function eventKey(e) {
   if (e.type === 'visit') return `visit|${e.start.slice(0, 16)}|${e.lat != null ? e.lat.toFixed(4) + ',' + e.lng.toFixed(4) : ''}|${e.hierarchy || 0}|${e.placeId || ''}`;
   return `${e.type}|${e.start.slice(0, 16)}|${(e.end || '').slice(0, 16)}`;
+}
+
+/**
+ * スマホの位置記録（tools/zun_log.py が作る）を 1 日分の記録に入れる。day を書き換え、変わったら true。
+ * 作り直しで消えた分・Google の記録に置きかわった分は外し、手で付けた名前・メモ・印は、時間が重なる記録に移す（移せなければ残す）。
+ */
+export function applyLog(day, events, now, userFields) {
+  const before = JSON.stringify([day.events, day.stops]);
+  const key = e => `log|${e.type}|${e.start.slice(0, 16)}`, inc = new Map(events.map(e => [key(e), { ...e, key: key(e), log: true }]));
+  const list = day.events || [], idx = new Map(list.map(e => [e.key, e])), out = [], gone = [];
+  for (const e of list) {
+    const x = e.log && inc.get(e.key);
+    if (x) { for (const f of [...userFields, 'editedAt', 'stopName', 'stopAuto']) if (e[f] !== undefined) x[f] = e[f]; } else if (e.log) gone.push(e); else out.push(e);
+  }
+  for (const [k, x] of inc) {
+    out.push(x);
+    if (!idx.has(k) && day.del?.[k]) { day.del = { ...day.del }; delete day.del[k]; x.editedAt = now; }  // 前に外したものが戻った
+  }
+  moveOver(day, gone, out, now, userFields, () => 0);
+  day.events = out.sort((a, b) => a.start.localeCompare(b.start));
+  return JSON.stringify([day.events, day.stops]) !== before;
+}
+
+/** 新しいタイムラインのファイルにある記録（keys）と時間が半分以上重なる、前のファイルだけの古い記録を外す（書き出したときに居た場所は、前のファイルでは途中で切れている） */
+export function dropStale(day, keys, now, userFields) {
+  const span = e => Date.parse(e.end || e.start) - Date.parse(e.start), stale = e => !e.manual && !e.log && !keys.has(e.key);
+  const fresh = day.events.filter(e => !stale(e)), old = day.events.filter(stale); if (!old.length) return 0;
+  const n = day.events.length; moveOver(day, old, fresh, now, userFields, e => span(e) / 2, true);
+  day.events = fresh.sort((a, b) => a.start.localeCompare(b.start)); return n - day.events.length;
+}
+
+// gone の手直しと積み降ろしを、out の中で時間が重なる記録に移して、消した印を付ける。keep: 重なる相手が無ければ残す
+function moveOver(day, gone, out, now, userFields, need, keep = false) {
+  const end = e => Date.parse(e.end || e.start), over = (a, b) => Math.min(end(a), end(b)) - Math.max(Date.parse(a.start), Date.parse(b.start)), base = [...out];
+  for (const e of gone) {
+    const to = base.filter(x => x.type === e.type && !x.manual && (x.hierarchy || 0) === (e.hierarchy || 0) && over(x, e) > need(e)).sort((a, b) => over(b, e) - over(a, e))[0];
+    const mine = userFields.some(f => e[f]), st = (day.stops || []).filter(s => s.visitKey === e.key);
+    if ((mine || st.length || keep) && !to) { out.push(e); continue; }
+    if (to) {
+      if (mine) { for (const f of userFields) if (!to[f] && e[f]) to[f] = e[f]; to.editedAt = now; }
+      if (st.length && !(day.stops || []).some(s => s.visitKey === to.key)) for (const s of st) { s.visitKey = to.key; to.stopName = e.stopName; to.stopAuto = e.stopAuto; s.editedAt = s.editedAt && now; }
+    }
+    day.del = { ...(day.del || {}), [e.key]: now };
+  }
 }
 
 export function haversine(a, b) {

@@ -188,23 +188,124 @@ export function waitByShipper(days) {
 }
 
 /**
- * 運行記録（指示書）の積地・降地を、その日の訪問に結び付ける候補。
- * 指示書の時刻があれば、その前後3時間で 15分以上いた訪問のうち、時刻のいちばん近いもの。
- * 時刻がなければ当てない（無理に当てない。画面から手で結び付けられる）。
+ * 運行記録（指示書）の積地・降地を、その日の訪問に結び付ける候補。無理に当てない（画面から手で結び付けられる）。
+ * stop.geo = [緯度, 経度, 半径km]（住所の位置。番地まで分かれば 1、町までなら 2、市の中心なら 25）
+ * ・住所の位置が細かく分かるとき: その近くで 10分以上いた訪問。何か所かあれば、指示書の時刻にいちばん近いもの。近くに訪問が無ければ当てない
+ * ・分からないとき: 指示書の時刻の前後 30分で 15分以上いた訪問（市の中心が分かれば、その範囲の中だけ）。
+ *   時刻だけで 30分より広げると、4件に3件が違う場所だった（2026-12-30 に実データで確かめた）
  */
 export function suggestVisit(stop, visits, used = new Set()) {
-  const cand = visits.filter(v => v.type === 'visit' && !v.hidden && !(v.hierarchy > 0) && v.end && (ms(v.end) - ms(v.start)) >= 15 * 60000 && !used.has(v.key));
-  const m = /^(\d{1,2}):(\d{2})$/.exec(stop.time || '');
-  if (!m || !stop.date) return null;
-  const t = ms(`${stop.date}T${m[1].padStart(2, '0')}:${m[2]}:00`);
-  if (isNaN(t)) return null;
+  const g = Array.isArray(stop.geo) ? { lat: stop.geo[0], lng: stop.geo[1], r: stop.geo[2] } : null, fine = g && g.r <= 3;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(stop.time || ''), t = m && stop.date ? ms(`${stop.date}T${m[1].padStart(2, '0')}:${m[2]}:00`) : NaN;
+  if (!fine && isNaN(t)) return null;
   let best = null;
-  for (const v of cand) {
-    const s = ms(v.start), e = ms(v.end);
-    const d = t >= s && t <= e ? 0 : Math.min(Math.abs(s - t), Math.abs(e - t));
-    if (d <= 3 * 3600000 && (!best || d < best.d)) best = { v, d };
+  for (const v of visits) {
+    if (v.type !== 'visit' || v.hidden || v.hierarchy > 0 || !v.end || used.has(v.key)) continue;
+    const s = ms(v.start), e = ms(v.end), km = g && v.lat != null ? haversine(g, v) / 1000 : null;
+    if (e - s < (fine ? 10 : 15) * 60000 || (g && (km == null || km > g.r))) continue;
+    const gap = isNaN(t) ? 0 : t >= s && t <= e ? 0 : Math.min(Math.abs(s - t), Math.abs(e - t));
+    if (!fine && gap > 30 * 60000) continue;
+    const score = isNaN(t) ? km : gap / 60000 + km / 100;
+    if (!best || score < best.score) best = { v, score };
   }
   return best ? best.v : null;
+}
+/** 自動で結び付けた訪問が、住所から離れすぎているか（市の中心しか分からないときは広めに見る） */
+export function farLink(stop, v) {
+  if (!Array.isArray(stop.geo) || !v || v.lat == null) return false;
+  return haversine({ lat: stop.geo[0], lng: stop.geo[1] }, v) / 1000 > stop.geo[2] + (stop.geo[2] <= 3 ? 1 : 10);
+}
+
+// ---------- 自分が泊まった場所 ----------
+const NEAR_M = 150;
+/**
+ * 6時間以上いた場所を、近いもの（150m）どうしまとめて、回数の多い順に返す。
+ * 自宅・職場は除く。Google の「推定の自宅」は、泊まった SA などにも付くので、100回以上いた所だけを自宅とみなす。
+ */
+export function stayPlaces(days, minH = 6) {
+  const cs = [], seen = new Set(), grid = new Map(), cell = (a, b) => `${Math.floor(a * 400)},${Math.floor(b * 400)}`;
+  for (const d of days) for (const e of d.events || []) {
+    if (e.type !== 'visit' || !e.end || e.lat == null || e.hierarchy > 0 || seen.has(e.key)) continue;
+    const h = (ms(e.end) - ms(e.start)) / 36e5; if (!(h >= minH)) continue;
+    seen.add(e.key);
+    let c = null; const x = Math.floor(e.lat * 400), y = Math.floor(e.lng * 400);
+    for (let i = -1; i <= 1; i++) for (let k = -1; k <= 1; k++) for (const o of grid.get(`${x + i},${y + k}`) || []) { const m = haversine(o, e); if (m <= NEAR_M && (!c || m < c.m)) c = { o, m }; }
+    let o = c && c.o;
+    if (!o) { o = { lat: e.lat, lng: e.lng, n: 0, sumH: 0, last: '', ev: e, home: 0, sem: 0, parked: false }; cs.push(o); const g = cell(e.lat, e.lng); if (!grid.has(g)) grid.set(g, []); grid.get(g).push(o); }
+    o.n++; o.sumH += h; if (d.date > o.last) { o.last = d.date; o.ev = e; } if (e.parked) o.parked = true;
+    if (/^(HOME|WORK)$/.test(e.semanticType || '')) o.home++; else if (/^INFERRED_/.test(e.semanticType || '')) o.sem++;
+  }
+  return cs.filter(o => !o.home && !(o.sem && o.n >= 100)).map(o => ({ key: `${o.lat.toFixed(5)},${o.lng.toFixed(5)}`, lat: o.lat, lng: o.lng, n: o.n, avgH: o.sumH / o.n, last: o.last, ev: o.ev, parked: o.parked }))
+    .sort((a, b) => b.n - a.n || b.last.localeCompare(a.last));
+}
+/** 前に選んだ答え（停められる・違う）。場所の中心は記録が増えると少し動くので、近さで探す */
+export function stayAnswer(p, answers) {
+  let best = null;
+  for (const [k, a] of Object.entries(answers || {})) { const m = haversine(a, p); if (m <= NEAR_M && (!best || m < best.m)) best = { k, a, m }; }
+  return best;
+}
+/** 「停められる」と答えた場所を、停める場所の一覧に足す。もう載っている店（100m 以内）は、その店に印を付けて「確実」にする */
+export function mixStays(base, answers) {
+  const ok = Object.entries(answers || {}).filter(([, a]) => a && a.v === 'ok'); if (!ok.length) return base;
+  const out = base.slice(), own = [];
+  for (const [k, a] of ok) {
+    const text = `自分が ${a.n} 回泊まった（最後 ${a.last}）`; let hit = -1, bm = 100;
+    for (let i = 0; i < out.length; i++) { const s = out[i]; if (s.lat == null || s.approx || Math.abs(s.lat - a.lat) > 0.002) continue; const m = haversine(s, a); if (m <= bm) { bm = m; hit = i; } }
+    if (hit >= 0) { const s = out[hit]; out[hit] = { ...s, conf: '確実', mine: text, basis: s.mine ? s.basis : `${text}。${s.conf !== '確実' ? `調べた判定は「${s.conf}」: ` : ''}${s.basis || ''}` }; }
+    else own.push({ id: 'my:' + k, name: a.name || '自分が停めた場所', kind: OWN_KIND, pref: (/^(?:日本、)?(?:〒?[\d-]+\s*)?(北海道|東京都|京都府|大阪府|.{2,3}県)/.exec(a.addr || '') || [])[1] || '', region: '', addr: a.addr || '', conf: '確実', basis: text, checked: '', driver: '', place_id: '', lat: a.lat, lng: a.lng, url: '', mine: text });
+  }
+  for (const s of own) s.region = regionOf(s.pref);
+  return own.concat(out);
+}
+export const OWN_KIND = '自分が停めた場所';
+
+// ---------- 進む方向でさがす ----------
+export const is24h = s => s.open_24h === true || /24\s*時間/.test(s.hours || '') || /24\s*時間/.test(s.notes || '');
+export const hasShower = s => s.has_shower === true || (!!s.shower_info && !/なし|無し|ない/.test(s.shower_info));
+const rad = d => d * Math.PI / 180;
+export function bearing(a, b) { const y = Math.sin(rad(b.lng - a.lng)) * Math.cos(rad(b.lat)), x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lng - a.lng)); return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360; }
+/** 直線の km → 走る時間の目安（分）。道は直線の 1.3 倍、平均 65km/h とみる */
+export const roughMin = km => Math.round(km * 1.3 / 65 * 60);
+/** 走っている先の場所。o: { heading } か { dest: {lat,lng} }、from/to（分）、shower、h24。戻り値 [{ s, km, min }]（近い順） */
+export function aheadSpots(spots, pos, o) {
+  const out = [], total = o.dest ? haversine(pos, o.dest) / 1000 : 0;
+  for (const s of spots) {
+    if (s.lat == null || (o.shower && !hasShower(s)) || (o.h24 && !is24h(s))) continue;
+    const km = haversine(pos, s) / 1000, min = roughMin(km); if (min < o.from || min > o.to) continue;
+    if (o.dest) { if (km + haversine(s, o.dest) / 1000 > total * 1.12 + 8) continue; }  // 寄り道が大きすぎない所だけ
+    else { const d = Math.abs((bearing(pos, s) - o.heading + 540) % 360 - 180); if (d > 35) continue; }
+    out.push({ s, km, min });
+  }
+  return out.sort((a, b) => a.km - b.km);
+}
+
+// ---------- 荷主・納品先 ----------
+/** 会社の名前のゆれ（㈱・株式会社・半角かな・空白・様）をそろえる */
+export const coKey = n => String(n || '').normalize('NFKC').replace(/株式会社|有限会社|合同会社|\([株有合]\)|[\s　・,、.。\-ー―]|様$/g, '').toLowerCase();
+/** 荷主・納品先ごとに、これまでの記録をまとめる。戻り値は最後に行った日の新しい順 */
+export function companies(days) {
+  const m = new Map(), add = (set, v) => { v = String(v || '').trim(); if (v) set.set(v, (set.get(v) || 0) + 1); };
+  for (const d of days) {
+    const ev = new Map((d.events || []).map(e => [e.key, e]));
+    for (const x of d.stops || []) {
+      const key = coKey(x.company); if (!key) continue;
+      if (!m.has(key)) m.set(key, { key, names: new Map(), list: [], tels: new Map(), people: new Map(), addrs: new Map(), cargo: new Map(), pos: null });
+      const c = m.get(key), v = x.visitKey && ev.get(x.visitKey), t = stopTimes(x);
+      add(c.names, x.company); add(c.tels, x.tel); add(c.people, x.contact); add(c.addrs, x.address); add(c.cargo, x.cargo);
+      c.list.push({ date: d.date, kind: x.kind, id: x.id, src: String(x.src || ''), time: x.time || '', note: x.note || '', wait: t.waitMin, work: t.workMin, stay: v && v.end ? Math.round((ms(v.end) - ms(v.start)) / 60000) : null });
+      if (v && v.lat != null) c.pos = { lat: v.lat, lng: v.lng }; else if (!c.pos && Array.isArray(x.geo) && x.geo[2] <= 3) c.pos = { lat: x.geo[0], lng: x.geo[1] };
+    }
+  }
+  const top = s => [...s].sort((a, b) => b[1] - a[1]).map(x => x[0]), avg = a => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null;
+  return [...m.values()].map(c => {
+    c.list.sort((a, b) => b.date.localeCompare(a.date));
+    // いた時間の平均には、泊まり（6時間以上）を入れない
+    // 同じ仕事のスクショが何枚もあることがある。同じ日の積み（降ろし）は 1 回と数え、いた時間・待ち時間の分かるほうを残す
+    const one = new Map(); for (const x of c.list) { const k = x.date + x.kind, o = one.get(k); if (!o || (o.stay == null && x.stay != null) || (o.wait == null && x.wait != null)) one.set(k, x); }
+    c.pics = c.list.map(x => ({ src: x.src, date: x.date })); c.list = [...one.values()];
+    const w = c.list.map(x => x.wait).filter(x => x != null), st = c.list.map(x => x.stay).filter(x => x != null && x < 360);
+    return { key: c.key, name: top(c.names)[0], count: c.list.length, last: c.list[0].date, list: c.list, pics: c.pics, tels: top(c.tels), people: top(c.people), addrs: top(c.addrs), cargo: top(c.cargo), pos: c.pos, waitAvg: avg(w), waitMax: w.length ? Math.max(...w) : null, waitN: w.length, stayAvg: avg(st), stayN: st.length };
+  }).sort((a, b) => b.last.localeCompare(a.last) || b.count - a.count);
 }
 
 // OSM 駐車場チェックの目安（spots.json の各スポットの "osm"）。表示用に整える。取り込んだファイルも通るので、決まった形だけ通す。

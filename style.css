@@ -245,3 +245,10 @@ dialog .times { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; 
 .osmsrc { font-size: 11px; color: var(--sub); margin-top: 2px; }
 .osmsrc a { color: inherit; }
 .leaflet-popup-content .osm.pb { max-height: none; font-size: 12px; }
+
+/* 進む方向・泊まった場所・荷主 */
+#spotMain > .wide { margin-bottom: 8px; } #coBtn { margin: 8px 0 0; }
+.aheadbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--tint); border-radius: 16px; padding: 10px 14px; margin: 4px 0 10px; } .aheadbar[hidden] { display: none; }
+#stayBox .seg { margin: 10px 0 12px; } #stayBox .wide { margin-top: 10px; }
+dialog h4 { margin: 18px 0 6px; font-size: 16px; } dialog .chips { margin: 12px 0; } dialog .chips label:not(.check) { display: inline-flex; margin: 0; color: var(--ink); } dialog .chips label:has(:checked):not(.check) { color: var(--on-blue); }
+.stopline + .mini { margin: 0 0 8px; }

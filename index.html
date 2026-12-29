@@ -64,6 +64,7 @@
       <button id="goMemo"><svg class="ic" aria-hidden="true"><use href="#i-pen"/></svg>メモ</button>
       <button id="nearBtnDiary"><svg class="ic" aria-hidden="true"><use href="#i-near"/></svg>停める場所</button>
     </div>
+    <button id="coBtn" class="sub wide">荷主・納品先の記録をさがす</button>
 
     <div class="cols">
       <div>
@@ -107,12 +108,18 @@
 
   <!-- 停める場所 -->
   <section id="tab-spots" class="tab">
+    <div id="stayBox" hidden></div>
+    <div id="spotMain">
     <button id="nearBtn" class="wide big"><svg class="ic" aria-hidden="true"><use href="#i-near"/></svg>いまいる所から近い順にさがす</button>
+    <button id="aheadBtn" class="wide sub">進む方向でさがす（30分先・1時間先など）</button>
+    <button id="stayBtn" class="wide sub">自分が泊まった場所からえらぶ</button>
+    <div id="aheadBar" class="aheadbar" hidden></div>
     <div class="filters"></div>
     <div class="spotbar"><span id="listCount" class="hint" aria-live="polite"></span>
       <div class="seg" role="group" aria-label="表示の切り替え"><button data-view="list" class="on" aria-pressed="true">リスト</button><button data-view="map" aria-pressed="false">地図</button></div></div>
     <div id="spotListBox"><div id="spotList" class="spotlist"></div><button id="moreBtn" class="sub wide" hidden>もっと見る</button></div>
     <div id="mapBox" hidden><div id="map"></div><div id="mapNote" class="hint"></div></div>
+    </div>
   </section>
 
   <!-- 設定 -->

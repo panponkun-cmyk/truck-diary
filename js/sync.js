@@ -7,6 +7,7 @@ import { eventKey } from './timeline.js';
 
 /** 手で直す欄。タイムラインから来る欄（時刻・位置）とは別に扱う */
 export const USER_FIELDS = ['label', 'note', 'parked', 'parkedAt', 'hidden'];
+const LINK_FIELDS = ['visitKey', 'auto', 'arrive', 'geo', 'linkV'];
 const later = (a, b) => ((a || '') > (b || '') ? a : b) || '';
 
 /** 同じ日の中に、手で入れた中身があるか */
@@ -70,7 +71,14 @@ export function mergeDay(cur, inc, opt = {}) {
     for (const x of inc.stops || []) {
       if (!x || !x.id) continue;
       const o = sIdx.get(x.id);
-      if (o) { if (incWins(o, x, newer)) { for (const f of Object.keys(o)) delete o[f]; Object.assign(o, x); } continue; }
+      if (o) {
+        const oldLink = Object.fromEntries(LINK_FIELDS.map(f => [f, o[f]])), linkV = o.linkV || 0;
+        if (incWins(o, x, newer)) { for (const f of Object.keys(o)) delete o[f]; Object.assign(o, x); }
+        // 手で直していない積み降ろしは、結び付け方の新しいほうに合わせる（住所の位置で選び直した分を、もう片方の端末にも渡す）
+        const v = x.linkV || 0;
+        if (!o.editedAt && v !== linkV) { const from = v > linkV ? x : oldLink; for (const f of LINK_FIELDS) if (from[f] === undefined) delete o[f]; else o[f] = from[f]; }
+        continue;
+      }
       if (opt.keepUnko && String(x.src || '').startsWith('unko:') && !x.manualDate) continue;
       const c = { ...x }; stops.push(c); sIdx.set(c.id, c);
     }
@@ -97,8 +105,14 @@ export function mergeDay(cur, inc, opt = {}) {
 /** 登録した場所を合わせる。戻り値 { places, del } */
 export function mergePlaces(cur, inc, delA, delB) {
   const del = mergeDel(delA, delB), m = new Map((cur || []).map(p => [p.id, p]));
-  for (const p of inc || []) { const o = m.get(p.id); if (!o || (p.editedAt || '') > (o.editedAt || '')) m.set(p.id, p); }
-  return { places: [...m.values()].filter(p => !isDead(del, p.id, p.editedAt)), del };
+  for (const p of inc || []) { const o = m.get(p.id); const a = p.editedAt || '', b = o?.editedAt || ''; if (!o || a > b || (a === b && (p.fixV || 0) > (o.fixV || 0))) m.set(p.id, p); }
+  return { places: onePlace([...m.values()].filter(p => !isDead(del, p.id, p.editedAt))), del };
+}
+/** 運行記録から自動で覚えた場所が、別のブラウザでも作られて 2 つになったとき、1 つにする（手で直したほう → 先に作ったほうを残す。どの端末でも同じ答えになる） */
+export function onePlace(places) {
+  const auto = p => /^運行記録/.test(p.src || '') && !p.editedAt, best = new Map();
+  for (const p of places) { const o = best.get(p.name); if (!o || (auto(o) && !auto(p)) || (auto(o) === auto(p) && p.id < o.id)) best.set(p.name, p); }
+  return places.filter(p => !auto(p) || best.get(p.name) === p);
 }
 
 /** 添付が消した印より新しいか（復元し直したものは revivedAt が付く） */
@@ -127,3 +141,13 @@ export function fromWire({ upd, ...day }) { return { ...day, updatedAt: later(da
 
 /** 中身のある日か（消した印だけの日は、記録なしとして見せる） */
 export function hasContent(d) { return !!((d.memo || '').trim() || (d.events || []).length || (d.track || []).length || (d.stops || []).length || d.work?.start || d.work?.end); }
+
+/** 「停められる・違う」の答えを合わせる（あとから押したほう） */
+export function mergeStays(a, b) {
+  const o = { ...(a || {}) };
+  for (const [k, x] of Object.entries(b && typeof b === 'object' ? b : {})) {
+    if (!/^-?\d+\.\d+,-?\d+\.\d+$/.test(k) || !x || !['ok', 'no', ''].includes(x.v) || typeof x.at !== 'string' || !Number.isFinite(x.lat) || !Number.isFinite(x.lng)) continue;
+    if (!o[k] || x.at > o[k].at) o[k] = { v: x.v, at: x.at, lat: x.lat, lng: x.lng, name: String(x.name || '').slice(0, 200), addr: String(x.addr || '').slice(0, 300), n: Number(x.n) || 0, last: String(x.last || '').slice(0, 10) };
+  }
+  return o;
+}

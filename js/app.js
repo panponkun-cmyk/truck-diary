@@ -2,9 +2,9 @@ import * as db from './db.js';
 import { parseTimeline, applyLog, dropStale, parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine, isVehicle } from './timeline.js';
 import { createZip, createZipDeflate, readZip, crc32 } from './zip.js';
 import * as drive from './drive.js';
-import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, osmInfo, RULES, REGIONS, regionOf } from './rules.js';
+import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, farLink, stayPlaces, stayAnswer, mixStays, OWN_KIND, aheadSpots, companies, coKey, osmInfo, RULES, REGIONS, regionOf } from './rules.js';
 import { makeXlsx } from './xlsx.js';
-import { bumpMemo, hasContent, mergeDel, mergePlaces, fileAlive, stampOld, toWire, fromWire, USER_FIELDS } from './sync.js';
+import { bumpMemo, hasContent, mergeDel, mergePlaces, mergeStays, fileAlive, stampOld, toWire, fromWire, USER_FIELDS } from './sync.js';
 
 // ---------- 小道具 ----------
 const $ = s => document.querySelector(s);
@@ -36,9 +36,9 @@ function gmapsPoint(lat, lng, placeId) {
 const SEM_JA = { HOME: '自宅', INFERRED_HOME: '自宅（推定）', WORK: '職場', INFERRED_WORK: '職場（推定）', SEARCHED_ADDRESS: '検索した住所', ALIASED_LOCATION: '登録した場所' };
 
 // ---------- 状態 ----------
-const KINDS = ['コンビニ', '道の駅', 'SA・PA', '温泉施設', 'コインシャワー', 'エネクスフリート（給油・シャワー）', 'スタンド（給油・シャワー）', 'ネットカフェ', '飲食店・その他'];
+const KINDS = [OWN_KIND, 'コンビニ', '道の駅', 'SA・PA', '温泉施設', 'コインシャワー', 'エネクスフリート（給油・シャワー）', 'スタンド（給油・シャワー）', 'ネットカフェ', '飲食店・その他'];
 const S = { names: {},
-  spots: [], spotsById: new Map(), spotsMeta: null,
+  base: [], spots: [], spotsById: new Map(), spotsMeta: null, stays: {}, stayView: '', ahead: null,
   date: today(), day: null, myPos: null,
   filter: { q: '', conf: new Set(['確実', 'たぶん']), kind: new Set(KINDS), region: '' },
   listLimit: 40, view: 'list', places: [], local: false, ready: false, dev: '',
@@ -73,16 +73,18 @@ $$('.seg button').forEach(b => b.addEventListener('click', () => showView(b.data
 // ---------- スポット ----------
 function setSpots(data) {
   // 取り込んだファイルも同じ道を通るので、座標は数値か null、URL は https だけにする
-  S.spots = (data.spots || []).filter(s => s && typeof s === 'object').map(s => {
+  S.base = (data.spots || []).filter(s => s && typeof s === 'object').map(s => {
     const lat = numOrNull(s.lat, -90, 90), lng = numOrNull(s.lng, -180, 180), ok = lat != null && lng != null;
     const str = k => (s[k] == null ? '' : String(s[k]));  // 項目が欠けたファイルでも一覧・並べ替えが止まらないように
     return { ...s, id: str('id'), name: str('name'), kind: str('kind'), pref: str('pref'), region: regionOf(str('pref')), addr: str('addr'), conf: str('conf') || '不明',
       basis: str('basis'), checked: str('checked'), driver: str('driver'), place_id: str('place_id'),
       lat: ok ? lat : null, lng: ok ? lng : null, url: /^https:\/\//i.test(s.url || '') ? s.url : '' };
   });
-  S.spotsById = new Map(S.spots.map(s => [s.id, s]));
-  S.spotsMeta = { version: data.version, generated_at: data.generated_at, count: S.spots.length, from: data.from || '' };
+  S.spotsMeta = { version: data.version, generated_at: data.generated_at, count: S.base.length, from: data.from || '' };
+  remix();
 }
+/** 調べた場所に、「停められる」と答えた自分の場所を足す */
+function remix() { S.spots = mixStays(S.base, S.stays); S.spotsById = new Map(S.spots.map(s => [s.id, s])); }
 async function loadSpots(force = false) {
   let cached = await db.getSpots();
   try {
@@ -112,7 +114,7 @@ function spotPass(s) {
 }
 function filteredSpots() { return S.spots.filter(spotPass); }
 
-const KIND_LABEL = { コインシャワー: 'シャワー', 'エネクスフリート（給油・シャワー）': 'エネクスフリート', 'スタンド（給油・シャワー）': 'スタンド', '飲食店・その他': '食堂ほか' };
+const KIND_LABEL = { コインシャワー: 'シャワー', 'エネクスフリート（給油・シャワー）': 'エネクスフリート', 'スタンド（給油・シャワー）': 'スタンド', '飲食店・その他': '食堂ほか', [OWN_KIND]: '自分の場所' };
 function renderFilters() {
   const chip = (cls, v, on, text) => `<label><input type="checkbox" class="vh ${cls}" value="${v}" ${on ? 'checked' : ''}>${text}</label>`;
   $$('.filters').forEach(el => (el.innerHTML = `
@@ -165,7 +167,7 @@ function spotHtml(s, withDist) {
     <div><span class="badge b-${esc(s.conf)}">${esc(s.conf)}</span><span class="hint">${esc(s.kind)}</span></div>
     <div class="addr">${esc(s.addr)}${s.approx ? '（地図の位置はおおよそ）' : ''}${s.lat == null ? '（地図の位置なし）' : ''}</div>
     ${facilityHtml(s)}
-    ${s.driver ? `<div class="addr">実際に停めた: ${esc(s.driver)}</div>` : ''}
+    ${s.mine ? `<div class="addr"><span class="tag ok">自分</span>${esc(s.mine.replace(/^自分が /, ''))}</div>` : ''}${s.driver ? `<div class="addr">実際に停めた: ${esc(s.driver)}</div>` : ''}
     ${s.basis || s.osm ? `<details class="why"><summary>判定の理由</summary><div class="basis">${esc(s.basis)}${s.checked ? `（確認日 ${esc(s.checked)}）` : ''}</div>${osmHtml(s)}</details>` : ''}`;
 }
 
@@ -179,12 +181,15 @@ function spotActs(s, onMap = false) {
 
 // ---------- 停める場所 ----------
 function renderList() {
-  let list = filteredSpots();
-  if (S.myPos) list = list.filter(s => s.lat != null).map(s => [haversine(S.myPos, s), s]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+  let list = filteredSpots(); const A = S.ahead, mins = new Map();
+  $('#aheadBar').hidden = !A; $('#aheadBar').innerHTML = A ? `<b>${esc(A.label)}</b><button type="button" class="mini sub" data-act="aheadOff">やめる</button>` : '';
+  if (A) { const r = aheadHits(); for (const x of r) mins.set(x.s, x.min); list = r.map(x => x.s); }
+  else if (S.myPos) list = list.filter(s => s.lat != null).map(s => [haversine(S.myPos, s), s]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
   else list.sort((a, b) => (a.lat == null) - (b.lat == null) || CONFS.indexOf(a.conf) - CONFS.indexOf(b.conf) || a.pref.localeCompare(b.pref, 'ja') || a.name.localeCompare(b.name, 'ja'));
-  $('#listCount').textContent = S.spots.length ? `${list.length.toLocaleString()} 件${S.myPos ? '・近い順' : ''}` : '';
+  $('#listCount').textContent = S.spots.length ? `${list.length.toLocaleString()} 件${A || S.myPos ? '・近い順' : ''}` : '';
   $('#spotList').innerHTML = !S.spots.length ? `<div class="empty">停める場所のデータがまだ入っていません。${S.local ? '設定の「くわしい設定」から読み込み直してください。' : '右上のボタンで PC と同期すると入ります。'}</div>`
-    : list.length ? list.slice(0, S.listLimit).map(s => `<div class="spot">${spotHtml(s, true)}<div class="acts">${spotActs(s)}</div></div>`).join('')
+    : list.length ? list.slice(0, S.listLimit).map(s => `<div class="spot">${spotHtml(s, true)}${mins.has(s) ? `<div class="addr">あと約 ${durJa(mins.get(s))}（目安）</div>` : ''}<div class="acts">${spotActs(s)}</div></div>`).join('')
+    : A ? '<div class="empty">この先には見つかりませんでした。時間を長くするか、条件を減らしてください。</div>'
     : '<div class="empty">当てはまる場所がありません。「しぼりこむ」の条件を減らすか、言葉を変えてください。</div>';
   $('#moreBtn').hidden = list.length <= S.listLimit;
 }
@@ -192,18 +197,125 @@ $('#moreBtn').addEventListener('click', () => { S.listLimit += 40; renderList();
 function whereAmI() {
   if (!navigator.geolocation) { status('この端末では、いまいる所が分かりません'); return Promise.resolve(null); }
   status('いまいる所を調べています…', 0);
-  return new Promise(res => navigator.geolocation.getCurrentPosition(p => { S.myPos = { lat: p.coords.latitude, lng: p.coords.longitude }; status(''); res(S.myPos); },
+  return new Promise(res => navigator.geolocation.getCurrentPosition(p => { S.myPos = { lat: p.coords.latitude, lng: p.coords.longitude, heading: p.coords.speed > 3 && Number.isFinite(p.coords.heading) ? p.coords.heading : null }; status(''); res(S.myPos); },
     err => { status(err.code === 1 ? '位置情報が許可されていません。ブラウザの設定で、このページの位置情報を「許可」にしてください' : 'いまいる所が分かりませんでした。空が見える所で、もう一度押してください', 9000); res(null); },
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }));
 }
 async function showNear() {
   if (!$('#tab-spots').classList.contains('active')) { S.view = 'list'; showTab('spots'); }
   if (!(await whereAmI())) return;
-  S.listLimit = 40; renderList();
+  S.ahead = null; closeStays(); S.listLimit = 40; renderList(); if (S.map) drawSpots();
   if (S.map && S.view === 'map') focusMe();
 }
 $('#nearBtn').addEventListener('click', showNear);
 $('#nearBtnDiary').addEventListener('click', showNear);
+
+// ---------- 進む方向でさがす ----------
+const aheadHits = () => aheadSpots(S.spots.filter(s => S.filter.conf.has(s.conf) && kindPass(s)), S.myPos, S.ahead);
+/** 県のだいたいの位置（停める場所の平均）。通信しないで方向を決めるため */
+function prefPos(pref) { const l = S.base.filter(s => s.pref === pref && s.lat != null); return l.length ? { lat: l.reduce((n, s) => n + s.lat, 0) / l.length, lng: l.reduce((n, s) => n + s.lng, 0) / l.length } : null; }
+const AHEAD_MIN = { near: [0, 30, '30分以内'], mid: [30, 60, '30分から1時間'], far: [60, 120, '1時間から2時間'], all: [0, 120, '2時間以内'] };
+async function aheadDialog() {
+  const pos = await whereAmI(); if (!pos) return;
+  const last = JSON.parse(localStorage.getItem('td-ahead') || '{}'), have = new Set(S.base.map(s => s.pref)), auto = pos.heading != null;
+  const groups = REGIONS.map(g => { const l = [...have].filter(p => p && regionOf(p) === g).sort((a, b) => a.localeCompare(b, 'ja')); return l.length ? `<optgroup label="${g}">${l.map(p => `<option ${!auto && last.to === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</optgroup>` : ''; }).join('');
+  dialog(`<h3>進む方向でさがす</h3>
+    <label>どっちへ向かう？<select name="to">${auto ? '<option value="">いま走っている向き</option>' : ''}${groups}</select></label>
+    ${auto ? '' : '<p class="hint">止まっているときは向きが分からないので、行き先の県を選んでください。</p>'}
+    <fieldset class="chips"><legend>どのくらい先</legend>${Object.entries(AHEAD_MIN).map(([k, v]) => `<label><input type="radio" class="vh" name="t" value="${k}" ${(last.t || 'mid') === k ? 'checked' : ''}>${v[2]}</label>`).join('')}</fieldset>
+    <fieldset class="chips"><legend>ほしいもの</legend><label><input type="checkbox" class="vh" name="shower" ${last.shower ? 'checked' : ''}>シャワー</label><label><input type="checkbox" class="vh" name="h24" ${last.h24 ? 'checked' : ''}>24時間</label></fieldset>
+    <div class="row end"><button value="cancel" class="sub" formnovalidate>やめる</button><button value="ok">さがす</button></div>`,
+  async fd => {
+    const o = { to: fd.get('to') || '', t: fd.get('t') || 'mid', shower: !!fd.get('shower'), h24: !!fd.get('h24') }, [from, to, tj] = AHEAD_MIN[o.t] || AHEAD_MIN.mid;
+    const dest = o.to ? prefPos(o.to) : null; if (!dest && pos.heading == null) { status('行き先の県を選んでください'); return false; }
+    localStorage.setItem('td-ahead', JSON.stringify(o));
+    S.ahead = { ...(dest ? { dest } : { heading: pos.heading }), from, to, shower: o.shower, h24: o.h24, label: [o.to ? `${o.to}方面` : 'いまの向き', tj, o.shower && 'シャワー', o.h24 && '24時間'].filter(Boolean).join('・') };
+    closeStays(); S.listLimit = 40; renderList(); if (S.map) { drawSpots(); if (S.view === 'map') focusMe(); }
+  });
+}
+$('#aheadBtn').addEventListener('click', aheadDialog);
+
+// ---------- 自分が泊まった場所 ----------
+let stayCache = null;
+async function stayList() {
+  const rev = revNow(); if (!stayCache || stayCache.rev !== rev) stayCache = { rev, list: stayPlaces(await db.allDays()) };
+  return stayCache.list.map(p => ({ p, a: stayAnswer(p, S.stays) }));
+}
+function closeStays() { S.stayView = ''; $('#stayBox').hidden = true; $('#spotMain').hidden = false; }
+async function openStays(view = 'todo') {
+  S.stayView = view; if (S.stayN == null || view !== 'todo') S.stayN = 20;
+  $('#spotMain').hidden = true; $('#stayBox').hidden = false; await renderStays();
+}
+async function renderStays() {
+  const all = await stayList(); if (!S.stayView) return;
+  const of = v => all.filter(x => (x.a?.a.v || 'todo') === v), cur = of(S.stayView), show = cur.slice(0, S.stayN || 20);
+  const tab = (v, t) => `<button type="button" data-act="stayTab" data-v="${v}" class="${S.stayView === v ? 'on' : ''}" aria-pressed="${S.stayView === v}">${t} ${of(v).length}</button>`;
+  $('#stayBox').innerHTML = `<div class="row"><button type="button" class="sub" data-act="stayBack">もどる</button></div><h2>自分が泊まった場所</h2>
+    <p class="hint">6時間以上いた場所です。「停められる」を押すと、停める場所に入ります。荷主の構内などは「違う」を押してください。</p>
+    <div class="seg" role="group" aria-label="表示の切り替え">${tab('todo', 'まだ')}${tab('ok', '停められる')}${tab('no', '違う')}</div>
+    <div class="spotlist">${show.map(({ p, a }) => { const n = S.names[p.ev.placeId], l = visitLabel(p.ev); return `<div class="spot"><span class="far">${p.n}回</span><div class="name">${esc(l.startsWith('地点 ') ? '名前のない場所' : l)}</div>
+      <div class="addr">${esc(n?.a || '')}</div><div class="hint">最後 ${esc(p.last.replaceAll('-', '/'))}、1回に平均 ${Math.round(p.avgH)}時間</div>
+      <div class="acts">${a?.a.v === 'ok' ? '' : `<button type="button" data-act="stayOk" data-k="${esc(p.key)}">停められる</button>`}${a?.a.v === 'no' ? '' : `<button type="button" class="sub" data-act="stayNo" data-k="${esc(p.key)}">違う</button>`}<a class="btn sub" href="${esc(gmapsPoint(p.lat, p.lng, p.ev.placeId))}" target="_blank" rel="noopener">地図で見る</a></div></div>`; }).join('') || `<div class="empty">${S.stayView === 'todo' ? '全部えらび終わりました。' : 'まだありません。'}</div>`}</div>
+    ${S.stayView === 'todo' && show.length > 1 ? `<button type="button" class="sub wide" data-act="stayAll">見えている ${show.length} か所を、全部「停められる」にする</button>` : ''}
+    ${cur.length > show.length ? '<button type="button" class="sub wide" data-act="stayMore">もっと見る</button>' : ''}`;
+}
+/** 答えを残す。前に近くで答えていたら、そこを直す */
+async function answerStay(keys, v) {
+  const all = await stayList(), next = { ...((await db.getMeta('stays')) || {}) };
+  for (const k of keys) {
+    const x = all.find(y => y.p.key === k); if (!x) continue; const p = x.p, l = visitLabel(p.ev);
+    next[x.a ? x.a.k : k] = { v, at: nowIso(), lat: x.a ? x.a.a.lat : p.lat, lng: x.a ? x.a.a.lng : p.lng, name: l.startsWith('地点 ') ? '' : l, addr: S.names[p.ev.placeId]?.a || '', n: p.n, last: p.last };
+  }
+  S.stays = next; await db.setMeta('stays', next); if (!S.local) localStorage.setItem('td-stays-unsent', '1');
+  remix(); changed(); if (S.map) drawSpots(); await renderStays(); renderList();
+}
+$('#stayBtn').addEventListener('click', () => { S.stayN = 20; openStays(); });
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]'), act = b && b.dataset.act; if (!act) return;
+  if (act === 'aheadOff') { S.ahead = null; renderList(); if (S.map) drawSpots(); }
+  else if (act === 'stayBack') { closeStays(); window.scrollTo(0, 0); }
+  else if (act === 'stayTab') openStays(b.dataset.v);
+  else if (act === 'stayMore') { S.stayN += 20; renderStays(); }
+  else if (act === 'stayOk') { await answerStay([b.dataset.k], 'ok'); status('停める場所に入れました'); }
+  else if (act === 'stayNo') { await answerStay([b.dataset.k], 'no'); status('「違う」に入れました'); }
+  else if (act === 'stayAll') { const ks = $$('#stayBox [data-act=stayOk]').map(x => x.dataset.k); if (confirm(`見えている ${ks.length} か所を、全部「停められる」にしますか？ あとで 1 つずつ「違う」に直せます。`)) { await answerStay(ks, 'ok'); status(`${ks.length} か所を停める場所に入れました`); } }
+});
+
+// ---------- 荷主・納品先 ----------
+async function coCard(name) {
+  const c = companies(await db.allDays()).find(x => x.key === coKey(name)); if (!c) return status('この会社の記録はまだありません');
+  const pl = S.places.find(p => coKey(p.name) === c.key), pos = pl && pl.lat != null ? pl : c.pos, und = (await db.getMeta('unkoUndated')) || {};
+  // 指示書の画像（新しい順に 6 枚まで）と、名前の合う構内図・案内
+  const guide = (und.images || []).filter(x => { const h = coKey(x.placeHint); return h.length >= 3 && (c.key.includes(h) || h.includes(c.key)); }).map(x => unkoFileId(x.img, UNDATED));
+  const ids = [...new Set([...guide, ...c.pics.filter(x => /^unko:[0-9a-f]{16}$/.test(x.src)).map(x => unkoFileId(x.src.slice(5), x.date))])].slice(0, 6), pics = [];
+  for (const id of ids) { const f = await db.getFile(id); if (f && f.type.startsWith('image/')) pics.push(f); }
+  S.coUrls?.forEach(u => URL.revokeObjectURL(u)); S.coUrls = pics.map(f => URL.createObjectURL(f.blob));
+  const notes = [...new Set(c.list.map(x => noteText(x).replace(/(^|[;；]\s*)(自動読み取り|[積降]地\s*[①-⑳\d]*)(?=$|[;；])/g, '').replace(/^[;；\s]+/, '')).filter(Boolean))].slice(0, 5), row = (k, v) => v ? `<dt>${k}</dt><dd>${v}</dd>` : '';
+  dialog(`<h3>${esc(c.name)}</h3>
+    <div class="acts">${c.tels.slice(0, 3).map(t => `<a class="btn" href="tel:${esc(t.replace(/[^\d+]/g, ''))}">電話 ${esc(t)}</a>`).join('')}${pos ? `<a class="btn sub" href="${esc(navUrl(pos))}" target="_blank" rel="noopener">ナビ</a>` : ''}</div>
+    <dl class="kv">${row('最後に行った日', esc(dateFull(c.last)))}${row('行った回数', `${c.count} 回`)}
+      ${row('待ち時間', c.waitN ? `平均 ${durJa(c.waitAvg)}、最大 ${durJa(c.waitMax)}（${c.waitN} 回分）` : '')}${row('いた時間', c.stayN ? `平均 ${durJa(c.stayAvg)}（${c.stayN} 回分）` : '')}
+      ${row('住所', c.addrs.slice(0, 2).map(esc).join('<br>'))}${row('担当', c.people.slice(0, 3).map(esc).join('、'))}${row('荷物', c.cargo.slice(0, 4).map(esc).join('、'))}</dl>
+    ${pl?.note && !c.addrs.includes(pl.note) ? `<p class="note">${esc(pl.note)}</p>` : ''}${notes.length ? `<h4>指示書に書いてあったこと</h4>${notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}` : ''}
+    <div class="row"><button type="button" class="sub" data-act="coNote" data-n="${esc(c.name)}">${pl?.note && !c.addrs.includes(pl.note) ? 'メモを直す' : '受付や入口のメモを書く'}</button></div>
+    ${pics.length ? `<h4>指示書・構内図</h4><div class="files">${pics.map((f, i) => `<button type="button" class="file" data-act="openFile" data-id="${esc(f.id)}"><img src="${S.coUrls[i]}" alt="${esc(f.name)}" width="104" height="104" loading="lazy"></button>`).join('')}</div>` : ''}
+    <h4>行った日</h4><div class="menu">${c.list.slice(0, 12).map(x => `<button type="button" data-act="goDay" data-d="${esc(x.date)}">${esc(dateFull(x.date))}　${x.kind === '積地' ? '積み' : x.kind === '降地' ? '降ろし' : 'その他'}${x.stay ? `<span class="hint">　${durJa(x.stay)}</span>` : ''}</button>`).join('')}</div>
+    <div class="row end"><button value="cancel" class="sub">閉じる</button></div>`);
+}
+const dateFull = d => `${d.slice(0, 4)}年${dateJa(d)}`;
+async function coSearch() {
+  const all = companies(await db.allDays());
+  const form = dialog(`<h3>荷主・納品先</h3>${all.length ? '<input type="search" name="q" autocomplete="off" aria-label="会社の名前・住所でさがす" placeholder="会社の名前・住所でさがす…">' : '<p>積み降ろしの記録がまだありません。</p>'}<div class="menu" id="coHits"></div><div class="row end"><button value="cancel" class="sub">閉じる</button></div>`);
+  const draw = q => { const k = coKey(q), l = all.filter(c => !k || c.key.includes(k) || c.addrs.some(a => coKey(a).includes(k)));
+    $('#coHits').innerHTML = l.slice(0, 40).map(c => `<button type="button" data-act="coCard" data-n="${esc(c.name)}"><span>${esc(c.name)}<br><span class="hint">${c.count} 回、最後 ${esc(c.last.replaceAll('-', '/'))}${c.waitN ? `、待ち平均 ${durJa(c.waitAvg)}` : ''}</span></span></button>`).join('') || (all.length ? '<p class="hint">見つかりませんでした。</p>' : ''); };
+  draw(''); form.elements.q?.addEventListener('input', e => draw(e.target.value));
+}
+$('#coBtn').addEventListener('click', coSearch);
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'), act = b && b.dataset.act;
+  if (act === 'coCard') coCard(b.dataset.n);
+  else if (act === 'coNote') { const n = b.dataset.n, p = S.places.find(x => coKey(x.name) === coKey(n)); placeDialog(p || { id: uid(), name: n, kind: '荷主', lat: null, lng: null, radius: 150, note: '', src: '荷主・納品先から' }, !p); }
+});
 function nearSpots(pos, n = 10) {
   return S.spots.filter(s => s.lat != null && (s.conf === '確実' || s.conf === 'たぶん') && kindPass(s))
     .map(s => ({ s, d: haversine(pos, s) })).sort((a, b) => a.d - b.d).slice(0, n);
@@ -224,13 +336,13 @@ function focusMe() {
   const me = [S.myPos.lat, S.myPos.lng];
   if (S.meMarker) S.meMarker.remove();
   S.meMarker = L.circleMarker(me, { radius: 9, color: '#fff', weight: 3, fillColor: '#0b57a4', fillOpacity: 1 }).bindPopup('いまいる所').addTo(S.map);
-  S.map.fitBounds([me, ...nearSpots(S.myPos).map(x => [x.s.lat, x.s.lng])], { padding: [30, 30], maxZoom: 14 });
+  S.map.fitBounds([me, ...(S.ahead ? aheadHits() : nearSpots(S.myPos)).map(x => [x.s.lat, x.s.lng])], { padding: [30, 30], maxZoom: 14 });
 }
 function popupHtml(s) { return `<div>${spotHtml(s)}<div class="acts">${spotActs(s, true)}</div></div>`; }
 function drawSpots() {
   if (!S.map) return;
   S.spotLayer.clearLayers();
-  const list = filteredSpots(); let n = 0;
+  const list = S.ahead ? aheadHits().map(x => x.s) : filteredSpots(); let n = 0;
   for (const s of list) {
     if (s.lat == null) continue;
     n++;
@@ -349,6 +461,7 @@ function stopLine(x) {
       ${t.waitMin != null || t.workMin != null ? `<span class="hint">${[t.waitMin != null && `待ち ${durJa(t.waitMin)}`, t.workMin != null && `作業 ${durJa(t.workMin)}`].filter(Boolean).join('、')}</span>` : ''}
       <span class="hint">${times}${x.arriveDate ? `（${esc(dateJa(x.arriveDate))} に着いて、この日に${x.kind === '積地' ? '積み' : '降ろし'}）` : ''}</span>
       <span class="hint">${[x.time && `指示書 ${x.time}`, x.timeNote, x.address, x.cargo && '荷物 ' + x.cargo].filter(Boolean).map(esc).join('、')}</span>${noteText(x) ? `<span class="note">${esc(noteText(x))}</span>` : ''}</button>
+    ${x.company ? `<button class="mini sub" data-act="coCard" data-n="${esc(x.company)}">この会社の記録・電話</button>` : ''}
     ${next ? `<button class="step wide" data-act="stopStep" data-k="${esc(x.id)}" data-f="${next[0]}">${next[1]}</button>` : ''}`;
 }
 function renderDay() {
@@ -479,9 +592,9 @@ function cleanPlace(p) {
   const lat = numOrNull(p.lat, -90, 90), lng = numOrNull(p.lng, -180, 180);
   // 文字の欄は切り詰めない（画面で保存できた長さを、読み込み直しで削らない）。表示はすべて esc を通す
   return { id: p.id, name: p.name.trim(), kind: String(p.kind || 'その他'), lat: lat != null && lng != null ? lat : null, lng: lat != null && lng != null ? lng : null,
-    radius: numOrNull(p.radius, 30, 2000) ?? 150, note: String(p.note ?? ''), src: String(p.src ?? ''), ...(typeof p.editedAt === 'string' ? { editedAt: p.editedAt } : {}) };
+    radius: numOrNull(p.radius, 30, 2000) ?? 150, note: String(p.note ?? ''), src: String(p.src ?? ''), ...(typeof p.editedAt === 'string' ? { editedAt: p.editedAt } : {}), ...(p.fixV === LINKV ? { fixV: LINKV } : {}) };
 }
-async function loadPlaces() { S.places = ((await db.getMeta('places')) || []).map(cleanPlace).filter(Boolean); S.names = (await db.getMeta('gnames')) || {}; }
+async function loadPlaces() { S.places = ((await db.getMeta('places')) || []).map(cleanPlace).filter(Boolean); S.names = (await db.getMeta('gnames')) || {}; S.stays = mergeStays({}, await db.getMeta('stays')); remix(); }
 /** Google マップで調べた名前を足す（tools/place_names.py が作る。PC → スマホは同期ファイルに入れて渡す） */
 async function addNames(o) {
   const next = { ...((await db.getMeta('gnames')) || {}) }; let n = 0;  // 別のタブで入った分を消さないように、保存してあるほうに足す
@@ -674,11 +787,11 @@ document.addEventListener('click', async e => {
     const t = e.target.dataset.k && document.querySelector(`[data-row="${CSS.escape(e.target.dataset.k)}"], [data-act="stopEdit"][data-k="${CSS.escape(e.target.dataset.k)}"]`);
     return t && t.scrollIntoView({ block: 'center' });
   }
-  if (act === 'goDay') { showTab('diary'); return loadDay(b.dataset.d); }
+  if (act === 'goDay') { if ($('#dlg').open) $('#dlg').close(); showTab('diary'); return loadDay(b.dataset.d); }
   if (act === 'goSettings') return showTab('settings');
   if (act === 'syncNow') return syncNow();
   if (act === 'toggleHidden') { S.showHidden = !S.showHidden; return renderDay(); }
-  if (b.closest('.menu')) $('#dlg').close();
+  if (b.closest('.menu') && act !== 'coCard') $('#dlg').close();
   const day = S.day, ev = k && (day?.events || []).find(x => x.key === k), stop = k && (day?.stops || []).find(x => x.id === k);
   if (act === 'evMenu' && ev) return evMenu(ev);
   if (act === 'stopEdit' && stop) return stopDialog(stop, false);
@@ -812,7 +925,7 @@ async function importTimeline(files, auto = false) {
     const idx = new Map(day.events.map(e => [e.key || eventKey(e), e]));
     for (const e of byDay.get(date) || []) {
       const key = eventKey(e);
-      if (e.type === 'visit') { const m = matchSpot(e, S.spots); if (m) { e.spotId = m.spot.id; e.spotName = m.spot.name; e.spotPlaceId = m.spot.place_id || ''; e.spotDist = m.dist; nMatch++; } }
+      if (e.type === 'visit') { const m = matchSpot(e, S.base); if (m) { e.spotId = m.spot.id; e.spotName = m.spot.name; e.spotPlaceId = m.spot.place_id || ''; e.spotDist = m.dist; nMatch++; } }
       const old = idx.get(key);
       if (old) {  Object.assign(old, e, { key, label: old.label, note: old.note, parked: old.parked, parkedAt: old.parkedAt, hidden: old.hidden }); nUpd++; }
       else { const ne = { ...e, key }; day.events.push(ne); idx.set(key, ne); nNew++; }
@@ -888,7 +1001,7 @@ async function buildBackup(mode = 'backup') {
     meta.push(rec);
   }
   const delFiles = (await db.getMeta('delFiles')) || {}, delPlaces = (await db.getMeta('delPlaces')) || {};
-  const manifest = { app: 'truck-diary', format: 1, exportedAt: nowIso(), dev: S.dev, kind: mode, days, files: meta, places: S.places, delFiles, delPlaces };
+  const manifest = { app: 'truck-diary', format: 1, exportedAt: nowIso(), dev: S.dev, kind: mode, days, files: meta, places: S.places, delFiles, delPlaces, stays: S.stays };
   if (mode === 'phone' || mode === 'data') { const sp = await db.getSpots(); if (sp) { const { k, ...rest } = sp; manifest.spots = rest; } manifest.light = true; manifest.gnames = (await db.getMeta('gnames')) || {}; manifest.acks = (await db.getMeta('acks')) || {}; }
   if (up) manifest.fromPhone = true;
   else {  // 運行記録の日付（PC が正）: スマホで違う日に入っていた分を外すため
@@ -899,7 +1012,7 @@ async function buildBackup(mode = 'backup') {
   entries.unshift({ name: 'diary.json', data: enc.encode(small ? JSON.stringify(manifest) : JSON.stringify(manifest, null, 1)) });
   const d = new Date();
   const name = `truck-diary${mode === 'phone' ? '_スマホ用' : ''}_${localDate(d.toISOString())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.zip`;
-  const edited = S.places.some(p => p.editedAt) || Object.keys(delFiles).length || Object.keys(delPlaces).length;
+  const edited = S.places.some(p => p.editedAt) || Object.keys(delFiles).length || Object.keys(delPlaces).length || Object.keys(S.stays).length;
   return { blob: small ? await createZipDeflate(entries) : createZip(entries), name, nDays: days.length, nFiles: files.length, exportedAt: manifest.exportedAt, empty: !days.length && !files.length && !edited };
 }
 async function backupDone(where, b) {
@@ -993,6 +1106,7 @@ async function restoreBackup(f, { auto = false, filesOnly = false } = {}) {
       if (auto) for (const x of await db.allFiles()) if (!fileAlive(x, delF)) await db.deleteFile(x.id);
       const pl = mergePlaces(S.places, (Array.isArray(m.places) ? m.places : []).map(cleanPlace).filter(Boolean), await db.getMeta('delPlaces'), cleanDel(m.delPlaces));
       S.places = pl.places; await savePlaces(); if (Object.keys(pl.del).length) await db.setMeta('delPlaces', pl.del);
+      if (m.stays) { S.stays = mergeStays(await db.getMeta('stays'), m.stays); await db.setMeta('stays', S.stays); remix(); if (S.map) drawSpots(); }
       if (m.gnames) await addNames(m.gnames);
       // 4) 運行記録の日付（PC が正）
       if (m.unko && m.unko.truth && typeof m.unko.truth === 'object') {
@@ -1001,8 +1115,8 @@ async function restoreBackup(f, { auto = false, filesOnly = false } = {}) {
       }
       await tidyUndated();
       // 5) 停める場所（端末に無いか、古ければ入れ替える）
-      if (m.spots && Array.isArray(m.spots.spots) && m.spots.spots.length && (!S.spots.length || String(m.spots.generated_at || '') > String(S.spotsMeta?.generated_at || ''))) {
-        const sp = { ...m.spots, from: 'PC から' }; await db.putSpots(sp); setSpots(sp); if (S.map) drawSpots(); spotMsg = `\n停める場所 ${S.spots.length.toLocaleString()} 件を入れました。`;
+      if (m.spots && Array.isArray(m.spots.spots) && m.spots.spots.length && (!S.base.length || String(m.spots.generated_at || '') > String(S.spotsMeta?.generated_at || ''))) {
+        const sp = { ...m.spots, from: 'PC から' }; await db.putSpots(sp); setSpots(sp); if (S.map) drawSpots(); spotMsg = `\n停める場所 ${S.base.length.toLocaleString()} 件を入れました。`;
       }
     }
     out.textContent = `戻しました。日報は新しく ${r.nNew} 日、合わせたもの ${r.nMerged} 日。写真・書類は新しく ${outFiles.length} 件。${spotMsg}` + (missing.length ? `\n欠けていて戻せなかった写真・書類: ${missing.length} 件\n${missing.join('\n')}` : '');
@@ -1041,7 +1155,7 @@ $('#exportDriver').addEventListener('click', async () => {
 async function renderWaitTable() {
   const rows = waitByShipper(await db.allDays());
   $('#waitTable').innerHTML = rows.length ? `<div class="tblbox"><table class="tbl"><tr><th>荷主・行き先</th><th>回数</th><th>待ち 平均</th><th>待ち 最大</th><th>待ち 合計</th><th>最後</th></tr>
-    ${rows.slice(0, 200).map(r => `<tr><td>${esc(r.name)}</td><td class="n">${r.count}</td><td class="n">${r.waitAvg != null ? fmtMin(r.waitAvg) : '—'}</td><td class="n">${r.waitCount ? fmtMin(r.waitMax) : '—'}</td><td class="n">${r.waitCount ? fmtMin(r.waitSum) : '—'}</td><td>${esc(r.last)}</td></tr>`).join('')}</table></div>
+    ${rows.slice(0, 200).map(r => `<tr><td><button type="button" class="mini sub" data-act="coCard" data-n="${esc(r.name)}">${esc(r.name)}</button></td><td class="n">${r.count}</td><td class="n">${r.waitAvg != null ? fmtMin(r.waitAvg) : '—'}</td><td class="n">${r.waitCount ? fmtMin(r.waitMax) : '—'}</td><td class="n">${r.waitCount ? fmtMin(r.waitSum) : '—'}</td><td>${esc(r.last)}</td></tr>`).join('')}</table></div>
     <p class="hint">待ち時間は、「着いた」と「作業の開始」の両方が入っている積み降ろしだけで数えています。</p>` : '<span class="hint">積み降ろしの記録がまだありません。</span>';
 }
 
@@ -1117,12 +1231,14 @@ $('#unkoFile').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (f) await importUnko(f);
 });
 // ---------- 運行記録の日付 ----------
+const LINKV = 2;  // 結び付け方の版（2: 住所の位置で選ぶ）
 const UNDATED = '0000-00-00';  // 日付未確定の画像を置く日
 const unkoFileId = (img, d) => ('u' + img + d.replace(/-/g, '')).slice(0, 40);
+const geoOf = g => Array.isArray(g) && g.length === 3 && numOrNull(g[0], -90, 90) != null && numOrNull(g[1], -180, 180) != null && numOrNull(g[2], 0, 100) != null ? g.map(Number) : null;
 function unkoStop(st, date) {
   return { id: st.id, date, kind: ['積地', '降地'].includes(st.kind) ? st.kind : 'その他', company: String(st.company || ''), address: String(st.address || ''),
     contact: String(st.contact || ''), tel: String(st.tel || ''), cargo: String(st.cargo || ''), time: /^\d{1,2}:\d{2}$/.test(st.time || '') ? st.time : '',
-    timeNote: String(st.time_note ?? st.timeNote ?? ''), note: String(st.note || ''), src: 'unko:' + String(st.img || ''),
+    timeNote: String(st.time_note ?? st.timeNote ?? ''), note: String(st.note || ''), src: 'unko:' + String(st.img || ''), linkV: LINKV, ...(geoOf(st.geo) ? { geo: geoOf(st.geo) } : {}),
     ...(/^\d{4}-\d{2}-\d{2}$/.test(st.arrive_date || st.arriveDate || '') && (st.arrive_date || st.arriveDate) < date ? { arriveDate: st.arrive_date || st.arriveDate } : {}) };
 }
 /** PC の運行記録（正）に合わせて、違う日に入っている積み降ろし・画像を外す。手で日付を入れた分（manualDate）は残す。直した件数を返す */
@@ -1194,6 +1310,38 @@ document.addEventListener('click', e => {
   else if (act === 'undImg') window.open(b.firstElementChild.src, '_blank');
 });
 
+/**
+ * 運行記録と訪問の結び付きを、住所の位置で選び直す（手で直した分・手で結び付けた分はそのまま）。
+ * ・前の版は時刻だけで選んでいて、4 件に 1 件ほどが違う場所だった。前の版の分（linkV が古い）は 1 回だけ全部やり直す
+ * ・指示書が先に入り、タイムラインがあとから入った日も、ここで結び付く
+ * 前の版が違う位置で覚えた場所も、合わせて直す。戻り値は新しく結び付いた件数
+ */
+async function relinkStops(geo = new Map()) {
+  let n = 0; const good = new Map(), addr = new Map(), kept = [];
+  for (const day of await db.allDays()) {
+    if (!(day.stops || []).length) continue; const before = JSON.stringify([day.stops, day.events.map(e => e.stopId)]);
+    const ev = new Map((day.events || []).map(e => [e.key, e])), mine = day.stops.filter(x => String(x.src || '').startsWith('unko:') && !x.editedAt && !x.manualDate), old = new Map(mine.map(x => [x.id, x.visitKey]));
+    for (const x of mine) {
+      if (geo.has(x.id)) x.geo = geo.get(x.id);
+      const v = ev.get(x.visitKey);
+      if (x.auto && x.visitKey && (x.linkV !== LINKV || farLink(x, v))) { if (v && x.arrive === v.start) x.arrive = null; linkStop(day, x, null, false); }
+      x.linkV = LINKV;
+    }
+    const used = new Set(day.stops.map(x => x.visitKey).filter(Boolean)), fine = x => Array.isArray(x.geo) && x.geo[2] <= 3;
+    for (const x of mine.filter(x => !x.visitKey).sort((a, b) => fine(b) - fine(a))) { const v = suggestVisit({ ...x, date: day.date }, day.events || [], used); if (v) { linkStop(day, x, v, true); used.add(v.key); if (old.get(x.id) !== v.key) n++; } }
+    for (const x of day.stops) { const k = coKey(x.company), v = ev.get(x.visitKey); if (!k) continue; if (v && v.lat != null) { if (fine(x) || !x.auto) good.set(k, v); else kept.push(v); } if (fine(x)) addr.set(k, { lat: x.geo[0], lng: x.geo[1] }); }
+    if (JSON.stringify([day.stops, day.events.map(e => e.stopId)]) !== before) await db.putDay(day);
+  }
+  let ch = false;
+  S.places = S.places.map(p => {
+    if (p.src !== '運行記録から' || p.editedAt || p.fixV === LINKV) return p; ch = true; const k = coKey(p.name), g = good.get(k) || addr.get(k);
+    const keep = p.lat != null && (!g || haversine(g, p) < 1000) && (g || kept.some(v => haversine(v, p) < 100));
+    return { ...p, fixV: LINKV, ...(keep ? {} : g ? { lat: g.lat, lng: g.lng } : { lat: null, lng: null }) };
+  });
+  if (ch) await savePlaces();
+  return n;
+}
+
 async function importUnko(f) {
   const out = $('#unkoResult'); out.textContent = '読み込み中…';
   try {
@@ -1242,7 +1390,7 @@ async function importUnko(f) {
           // 結び付けた場所を「登録した場所」へ（同じ名前があれば座標だけ補う）
           if (stop.company && v.lat != null) {
             let p = placeByName.get(stop.company);
-            if (!p) { p = { id: uid(), name: stop.company, kind: '荷主', lat: v.lat, lng: v.lng, radius: 150, note: stop.address, src: '運行記録から' }; S.places.push(p); placeByName.set(p.name, p); nPlaces++; }
+            if (!p) { p = { id: uid(), name: stop.company, kind: '荷主', lat: v.lat, lng: v.lng, radius: 150, note: stop.address, src: '運行記録から', fixV: LINKV }; S.places.push(p); placeByName.set(p.name, p); nPlaces++; }
             else if (p.lat == null) { p.lat = v.lat; p.lng = v.lng; }
           }
         }
@@ -1251,6 +1399,8 @@ async function importUnko(f) {
       day.stops.sort((a, b) => (a.arrive || a.date + 'T' + (a.time || '99')).localeCompare(b.arrive || b.date + 'T' + (b.time || '99')));
       toPut.push(day);
     }
+    for (const day of toPut) { status(`運行記録を反映中… ${day.date}`, 0); await db.putDay(day); nDays++; }
+    nLinked += await relinkStops(new Map(u.stops.filter(x => x && geoOf(x.geo)).map(x => [x.id, geoOf(x.geo)])));
     // 2) 構内図・案内のメモを場所へ
     for (const im of u.images) if (im && typeof im.place_hint === 'string' && im.place_hint.trim() && typeof im.memo === 'string' && im.memo) {
       let p = placeByName.get(im.place_hint);
@@ -1259,7 +1409,6 @@ async function importUnko(f) {
     }
     // 場所を先に保存する（日報の保存後に失敗すると、やり直しで場所が作られないため。場所は名前で重ならない）
     await savePlaces();
-    for (const day of toPut) { status(`運行記録を反映中… ${day.date}`, 0); await db.putDay(day); nDays++; }
     // 3) 画像を運行日の添付に（id は 画像id＋日付。2回目は重ならない）
     const curFiles = new Set((await db.allFiles()).map(x => x.id));
     let nFiles = 0; const noImg = [];
@@ -1327,7 +1476,7 @@ function whenJa(iso) {
   return day === today() ? `今日 ${t}` : day === addDays(today(), -1) ? `きのう ${t}` : `${dateJa(day)} ${t}`;
 }
 const revNow = () => localStorage.getItem('td-rev') || '0';
-const EXP_FMT = '|s2';
+const EXP_FMT = '|s3';
 /** 右上のボタンと、設定の連携の欄を今の状態に合わせる */
 async function renderSync() {
   const pill = $('#syncPill'); if (!pill || (!S.local && !drive.driveEnabled()) || !S.ready) return;
@@ -1366,11 +1515,12 @@ async function autoLoadLocal() {
   try { const r = await fetch('local/manifest.json?log=1', { cache: 'no-store' }); if (!r.ok) return false; man = await r.json(); } catch { return false; }
   S.local = true;
   const run = async () => {
+    let moved = false;
     const keys = Object.keys(man).sort((a, b) => srcOrder(a) - srcOrder(b) || a.localeCompare(b));
     for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
       const phone = k.startsWith('fromphone'), meta = phone ? 'auto_fp_' + src.name : 'auto_' + k;
-      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d3' : k === 'names' ? '|p1' : k.startsWith('timeline') ? '|t1' : '');  // d3: 日付の決め方、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
+      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d4' : k === 'names' ? '|p1' : k.startsWith('timeline') ? '|t1' : '');  // d4: 住所の位置で結び付ける版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
       if (failed.has(sig) || (await db.getMeta(meta)) === sig) continue;
       await busy(phone ? 'スマホの分を受け取り中…' : k === 'zunlog' ? 'スマホの位置記録を読み込み中…' : k === 'unko' ? '運行記録を読み込み中…' : 'タイムラインを読み込み中…');
       const r = await fetch(src.url, { cache: 'no-store' }); if (!r.ok) { failed.add(sig); continue; }
@@ -1384,8 +1534,10 @@ async function autoLoadLocal() {
         }
       } else if (k === 'names') { if (await addNames(JSON.parse(await f.text()))) { changed(); renderDay(); } ok = true; }
       else ok = k === 'zunlog' ? await importLog(f) : k === 'unko' ? await importUnko(f) : (await importTimeline([f], true)) > 0;
+      if (ok && (k === 'zunlog' || k.startsWith('timeline'))) moved = true;
       if (ok) await db.setMeta(meta, sig); else { failed.add(sig); Y.err = `「${src.name}」を読めませんでした。`; }
     }
+    if (moved && await relinkStops()) { changed(); await refreshDay(); }  // 先に入っていた指示書を、新しい訪問に結び付ける
   };
   // 同じアプリを 2 つのタブで開いても、取り込みは 1 回ずつ
   try { if (navigator.locks) await navigator.locks.request('truck-diary-auto', run); else await run(); }
@@ -1434,7 +1586,7 @@ function pcSync(force = false) {
 async function busyOff() { Y.busy = ''; await renderSync(); }
 
 // ---- スマホ側 ----
-const PULL_FMT = '|s1';  // 読み込み方を変えた版では、同じファイルでも読み直す
+const PULL_FMT = '|s3';  // 読み込み方を変えた版では、同じファイルでも読み直す
 async function phonePull(token) {
   await busy('PC の分を確認中…');
   const { data, full } = await drive.findLatest(token);
@@ -1471,7 +1623,7 @@ async function phonePush(token) {
     const r = await drive.upload(b.blob, token, await db.getMeta('upId'));
     await db.setMeta('upId', r.id); await db.setMeta('lastPush', b.exportedAt);
   }
-  localStorage.setItem('td-uploaded', r0); S.unsent = revNow() !== r0;
+  localStorage.setItem('td-uploaded', r0); if (revNow() === r0) localStorage.removeItem('td-stays-unsent'); S.unsent = revNow() !== r0;
 }
 /** ask: ボタンを押したとき（Google の確認画面を出してよい）。それ以外は、つながっているときだけ静かに同期する */
 function phoneSync(ask = false) {
@@ -1540,6 +1692,7 @@ async function start() {
 /** PC へ送る分があるか */
 async function buildUnsent() {
   if (localStorage.getItem('td-uploaded') === revNow()) return false;
+  if (localStorage.getItem('td-stays-unsent')) return true;
   return (await db.allDays()).some(d => d.local) || (await db.allFiles()).some(f => f.local);
 }
 start().catch(err => { console.error(err); status('アプリを開けませんでした。ページを読み込み直してください（' + err.message + '）', 0); });

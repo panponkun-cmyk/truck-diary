@@ -1,6 +1,7 @@
 // IndexedDB（この端末のブラウザの中だけに保存）。外部には送らない。
 // stores: days（日報 key=date）/ files（添付 key=id, index date）/ meta（設定など key=k）/ spots（key='all'）
 const DB_NAME = 'truck-diary', DB_VER = 1;
+import { mergeDay, hasContent, stampOld, fromWire } from './sync.js';
 let dbp = null;
 
 function open() {
@@ -24,6 +25,8 @@ function open() {
 let quiet = false;  // ドライブ（PC の分）を読み込むあいだは「スマホで変えた」扱いにしない
 export async function quietly(fn) { quiet = true; try { return await fn(); } finally { quiet = false; } }
 function touch() { if (quiet) return; try { localStorage.setItem('td-rev', String(Date.now())); } catch { /* 無視 */ } }
+/** 人が手で変えた印。ドライブの読み込み中でも必ず付ける */
+export function touchUser() { try { localStorage.setItem('td-rev', String(Date.now())); } catch { /* 無視 */ } }
 function req(r) { return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
 async function store(name, mode = 'readonly') { return (await open()).transaction(name, mode).objectStore(name); }
 // 書き込みは、トランザクションが本当に終わってから完了とする
@@ -32,6 +35,53 @@ function done(tx) { return new Promise((res, rej) => { tx.oncomplete = res; tx.o
 
 export async function getDay(date) { return (await req((await store('days')).get(date))) || null; }
 export async function putDay(day) { day.updatedAt = new Date().toISOString(); touch(); return write('days', s => s.put(day)); }
+export async function daysBetween(a, b) { return req((await store('days')).getAll(IDBKeyRange.bound(a, b))); }
+/** 手で直した日を保存する。開いているあいだに同期で中身が変わっていたら、合わせてから書く。書いた日を返す */
+export async function saveDay(day) {
+  touchUser();
+  const tx = (await open()).transaction('days', 'readwrite'), s = tx.objectStore('days');
+  let out = day;
+  const g = s.get(day.date);
+  g.onsuccess = () => {
+    const st = g.result;
+    if (st && st.updatedAt !== day.updatedAt) out = mergeDay(day, st);
+    out.updatedAt = new Date().toISOString();
+    if (!hasContent(out) && !out.del && !out.memoV && !out.workAt) s.delete(out.date); else s.put(out);
+  };
+  await done(tx); return out;
+}
+/** 届いた日を、今の中身と合わせて書く（読んで書くまで 1 つの処理なので、途中の手直しを消さない） */
+export async function mergeDays(list, opt = {}) {
+  touch(); let nNew = 0, nMerged = 0;
+  for (let i = 0; i < list.length; i += 200) {
+    const tx = (await open()).transaction('days', 'readwrite'), s = tx.objectStore('days');
+    for (const d of list.slice(i, i + 200)) {
+      const g = s.get(d.date);
+      g.onsuccess = () => {
+        const cur = g.result; const { local, ...inc } = d;
+        const out = mergeDay(cur || { date: d.date, memo: '', events: [] }, inc, opt);
+        opt.fix?.(out);
+        if (cur) { if (JSON.stringify(cur) === JSON.stringify(out)) return; nMerged++; } else nNew++;
+        if (opt.mark) out.local = opt.mark;
+        s.put(out);
+      };
+    }
+    await done(tx); opt.onProgress?.(Math.min(list.length, i + 200), list.length);
+  }
+  return { nNew, nMerged };
+}
+/** 前の版の手直しに印を付ける（1 回だけ）。since より後に変えた日は、PC へ送る分にする */
+export async function stampAll(dev, since) {
+  const tx = (await open()).transaction('days', 'readwrite'), s = tx.objectStore('days');
+  s.openCursor().onsuccess = e => {
+    const c = e.target.result; if (!c) return; const raw = c.value, sent = since && (raw.updatedAt || '') > since;
+    const stamped = stampOld(raw, dev), d = 'upd' in raw ? fromWire(raw) : raw;  // upd: 前の版が、新しい形のファイルをそのまま入れた日
+    if (stamped && sent) d.local = d.updatedAt;
+    if (stamped || d !== raw) c.update(d);
+    c.continue();
+  };
+  return done(tx);
+}
 export async function dayKeys() { return req((await store('days')).getAllKeys()); }
 export async function allDays() { return req((await store('days')).getAll()); }
 export async function deleteDay(date) { touch(); return write('days', s => s.delete(date)); }
@@ -51,17 +101,15 @@ export async function putFile(f) { touch(); return write('files', s => s.put(f))
 export async function deleteFile(id) { touch(); return write('files', s => s.delete(id)); }
 
 export async function getMeta(k) { const r = await req((await store('meta')).get(k)); return r ? r.v : undefined; }
-export async function setMeta(k, v) { if (k === 'places' || k === 'unkoUndated') touch(); return write('meta', s => s.put({ k, v })); }
+export async function setMeta(k, v) { if (['places', 'unkoUndated', 'delFiles', 'delPlaces'].includes(k)) touch(); return write('meta', s => s.put({ k, v })); }
 
 export async function getSpots() { const r = await req((await store('spots')).get('all')); return r || null; }
 export async function putSpots(data) { touch(); return write('spots', s => s.put({ k: 'all', ...data })); }
 
-// 復元で使う: 全部まとめて書く
-export async function bulkPut(days, files) {
-  touch(); const db = await open(); const tx = db.transaction(['days', 'files'], 'readwrite');
-  for (const d of days) tx.objectStore('days').put(d);
+export async function putFiles(files) {
+  touch(); const tx = (await open()).transaction('files', 'readwrite');
   for (const f of files) tx.objectStore('files').put(f);
   return done(tx);
 }
 
-export async function getFile(id) { return (await allFiles()).find(f => f.id === id) || null; }
+export async function getFile(id) { return (await req((await store('files')).get(id))) || null; }

@@ -5,11 +5,11 @@ export const DRIVE_CLIENT_ID = '186570538527-qevlrot8lb7h4dbnfaruagtpi9haio9i.ap
 // readonly: PC が置いたファイルを読む / file: スマホで書いた分を、このアプリが作るファイルにだけ書く
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file';
 const UP_NAME = 'truck-diary_スマホから.zip';
-const NAME = 'truck-diary_スマホ用';  // スマホからの分（truck-diary_スマホから.zip）とは別の名前
+const NAME = 'truck-diary_スマホ用', DATA_NAME = 'truck-diary_データ.zip';  // 写真も入った全部 / 日報だけの軽いほう
 const TOKEN_KEY = 'td-drive-token';
 
 let gisReady = null;
-function loadGis() {
+export function loadGis() {
   if (gisReady) return gisReady;
   gisReady = new Promise((res, rej) => {
     const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
@@ -34,6 +34,8 @@ export async function signIn(prompt = '') {
       client_id: DRIVE_CLIENT_ID, scope: SCOPE, prompt,
       callback: r => {
         if (r.error || !r.access_token) return rej(new Error(r.error_description || r.error || 'サインインできませんでした'));
+        const has = s => google.accounts.oauth2.hasGrantedAllScopes(r, 'https://www.googleapis.com/auth/drive.' + s);
+        if (!has('readonly') || !has('file')) return rej(new Error('許可のチェックが足りません。もう一度押して、出てきた項目すべてにチェックを入れて「続行」してください'));
         localStorage.setItem(TOKEN_KEY, JSON.stringify({ token: r.access_token, exp: Date.now() + (Number(r.expires_in) || 3600) * 1000 }));
         res(r.access_token);
       },
@@ -42,6 +44,8 @@ export async function signIn(prompt = '') {
     c.requestAccessToken();
   });
 }
+/** 許可を取り直すために、今の印だけ捨てる */
+export function forget() { localStorage.removeItem(TOKEN_KEY); }
 export function signOut() {
   const t = savedToken(); localStorage.removeItem(TOKEN_KEY);
   if (t && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(t, () => {});
@@ -49,18 +53,19 @@ export function signOut() {
 
 async function api(url, token, opt = {}) {
   const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + token, ...(opt.headers || {}) } });
-  if (r.status === 403 && opt.method) { const e = new Error('ドライブへ書く許可がまだありません。「ドライブとつなぐ」をもう一度押して許可してください'); e.scope = true; throw e; }
-  if (r.status === 401) { localStorage.removeItem(TOKEN_KEY); throw new Error('サインインが切れました。もう一度ボタンを押してください'); }
-  if (!r.ok) throw new Error(`ドライブから読めませんでした（${r.status}）`);
+  if (r.status === 403 && opt.method) { const e = new Error('ドライブへ書く許可がまだありません。もう一度「同期する」を押して許可してください'); e.scope = true; throw e; }
+  if (r.status === 401) { localStorage.removeItem(TOKEN_KEY); throw new Error('サインインの期限（1時間）が切れました。「同期する」を押してください'); }
+  if (!r.ok) throw new Error(`Google ドライブが応答しませんでした（${r.status}）。少し待ってから「同期する」を押してください`);
   return r;
 }
 
-/** ドライブの中のいちばん新しいスマホ用ファイル（{ id, name, modifiedTime, size } か null） */
+/** PC が置いたファイル。{ data: 日報だけの軽いほう, full: 写真も入った全部 }（無いものは null）。自分の持ち物だけを見る */
 export async function findLatest(token) {
-  const q = `name contains '${NAME}' and trashed = false and mimeType != 'application/vnd.google-apps.folder'`;
-  const u = 'https://www.googleapis.com/drive/v3/files?' + new URLSearchParams({ q, orderBy: 'modifiedTime desc', pageSize: '5', fields: 'files(id,name,modifiedTime,size)', spaces: 'drive' });
+  const q = `name contains 'truck-diary' and 'me' in owners and trashed = false and mimeType != 'application/vnd.google-apps.folder'`;
+  const u = 'https://www.googleapis.com/drive/v3/files?' + new URLSearchParams({ q, orderBy: 'modifiedTime desc', pageSize: '50', fields: 'files(id,name,modifiedTime,size)', spaces: 'drive' });
   const j = await (await api(u, token)).json();
-  return (j.files || []).find(f => f.name.endsWith('.zip') && f.name !== UP_NAME) || null;
+  const fs = (j.files || []).filter(f => f.name.endsWith('.zip'));
+  return { data: fs.find(f => f.name === DATA_NAME) || null, full: fs.find(f => f.name.startsWith(NAME)) || null };
 }
 export async function download(file, token) {
   const r = await api(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media`, token);

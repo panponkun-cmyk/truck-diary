@@ -1,9 +1,9 @@
 // オフラインでも開けるようにするための Service Worker。
 // 画面の部品は先に保存、スポットのデータはネット優先（つながらなければ保存分）、地図のタイルは見た分だけ保存。
-const VER = 'v18';
+const VER = 'v19';
 const SHELL = `shell-${VER}`, TILES = 'tiles', MAX_TILES = 3000;
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
-  'js/app.js', 'js/db.js', 'js/timeline.js', 'js/zip.js', 'js/rules.js', 'js/xlsx.js', 'js/drive.js'];
+  'js/app.js', 'js/db.js', 'js/timeline.js', 'js/zip.js', 'js/rules.js', 'js/xlsx.js', 'js/drive.js', 'js/sync.js'];
 const CDN = ['https://unpkg.com/leaflet@1.9.4/dist/leaflet.css', 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'];
 
 self.addEventListener('install', e => {
@@ -16,8 +16,11 @@ self.addEventListener('install', e => {
 });
 self.addEventListener('activate', e => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k.startsWith('shell-') && k !== SHELL) await caches.delete(k);
+    let legacy = false;
+    for (const k of await caches.keys()) if (k.startsWith('shell-') && k !== SHELL) { if (Number(k.slice(7)) < 19) legacy = true; await caches.delete(k); }
     await self.clients.claim();
+    // v18 までの画面は、読み込みの途中で切り替わると合図を取りこぼし、新旧の部品が混ざる。こちらから開き直す
+    if (legacy) for (const c of await self.clients.matchAll({ type: 'window' })) c.navigate(c.url).catch(() => {});
   })());
 });
 
@@ -48,11 +51,12 @@ self.addEventListener('fetch', e => {
     return;
   }
   if (url.origin === location.origin || CDN.includes(req.url)) {
-    // 画面の部品: 保存分をすぐ返し、裏で新しいものに入れ替える
+    // 画面の部品: 版ごとにそろえて保存した分だけを返す。1 つずつ入れ替えると新旧が混ざるので、直したら必ず VER を上げる
     e.respondWith((async () => {
       const c = await caches.open(SHELL); const hit = await c.match(req, { ignoreSearch: true });
-      const net = fetch(req).then(r => { if (r.ok) c.put(req, r.clone()); return r; }).catch(() => null);
-      return hit || (await net) || new Response('オフラインです', { status: 504 });
+      if (hit) return hit;
+      try { const r = await fetch(req); if (r.ok && CDN.includes(req.url)) c.put(req, r.clone()); return r; }
+      catch { return new Response('オフラインです', { status: 504 }); }
     })());
   }
 });

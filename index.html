@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#1f4e79">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#18212b" media="(prefers-color-scheme: dark)">
 <meta name="robots" content="noindex, nofollow">
 <title>トラック日報</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -15,159 +16,170 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-diary" viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 8h6M9 12h6M9 16h3"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 24 24"><path d="M4 5h16v16H4zM4 10h16M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-park" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM10 17V7h3.5a3 3 0 0 1 0 6H10"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M4 8l8-4 8 4v9l-8 4-8-4zM4 8l8 4 8-4M12 12v9"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z"/></symbol>
+  <symbol id="i-near" viewBox="0 0 24 24"><path d="M12 21s7-6.5 7-12a7 7 0 0 0-14 0c0 5.500 7 12 7 12z"/><circle cx="12" cy="9" r="2.500"/></symbol>
+  <symbol id="i-l" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-r" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+</defs></svg>
+
 <header class="top">
   <h1>トラック日報</h1>
-  <span id="status" class="status" aria-live="polite"></span>
+  <button id="syncPill" class="pill" hidden><svg class="ic" aria-hidden="true"><use href="#i-sync"/></svg><span id="syncText">確認中…</span></button>
 </header>
+
+<nav class="tabs" aria-label="画面の切り替え">
+  <button data-tab="diary" class="active" aria-current="page"><svg class="ic" aria-hidden="true"><use href="#i-diary"/></svg><span>日報</span></button>
+  <button data-tab="calendar"><svg class="ic" aria-hidden="true"><use href="#i-cal"/></svg><span>カレンダー</span></button>
+  <button data-tab="spots"><svg class="ic" aria-hidden="true"><use href="#i-park"/></svg><span>停める場所</span></button>
+  <button data-tab="settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span>設定</span></button>
+</nav>
 
 <main>
   <!-- 日報 -->
   <section id="tab-diary" class="tab active">
     <div class="daynav">
-      <button id="prevDay" aria-label="前の日">◀</button>
-      <input type="date" id="dayPick">
-      <button id="nextDay" aria-label="次の日">▶</button>
-      <button id="todayBtn" class="sub">今日</button>
+      <button id="prevDay" class="icon" aria-label="前の日"><svg class="ic" aria-hidden="true"><use href="#i-l"/></svg></button>
+      <label class="daytitle"><b id="dayTitle"></b><small id="daySub"></small><input type="date" id="dayPick" name="day" aria-label="日付を選ぶ"></label>
+      <button id="nextDay" class="icon" aria-label="次の日"><svg class="ic" aria-hidden="true"><use href="#i-r"/></svg></button>
     </div>
-    <div id="dataInfo" class="hint"></div>
-    <details id="undatedBox" class="undated" hidden><summary id="undatedSum"></summary>
-      <p class="hint">指示書・配車表に年月日が書いてなく、タイムラインとも照らし合わせきれなかった分です（撮影日は運行日と違うので使っていません）。日付が分かったら入れてください。</p>
+    <div class="row center"><button id="todayBtn" class="sub mini" hidden>今日にもどる</button></div>
+
+    <div id="dayChart"></div>
+    <div id="daySummary"></div>
+    <div id="dayCheck"></div>
+
+    <div class="quick">
+      <button id="addStopBtn"><svg class="ic" aria-hidden="true"><use href="#i-box"/></svg>積み降ろし</button>
+      <label class="filebtn"><svg class="ic" aria-hidden="true"><use href="#i-cam"/></svg>写真・書類<input type="file" id="addFiles" name="files" multiple accept="image/*,application/pdf,.pdf,.txt,.csv,.xlsx,.docx" class="vh"></label>
+      <button id="goMemo"><svg class="ic" aria-hidden="true"><use href="#i-pen"/></svg>メモ</button>
+      <button id="nearBtnDiary"><svg class="ic" aria-hidden="true"><use href="#i-near"/></svg>停める場所</button>
+    </div>
+
+    <div class="cols">
+      <div>
+        <h2>この日の流れ</h2>
+        <p class="hint" id="flowHint">行をさわると、名前やメモを直せます。</p>
+        <div id="arrivals" hidden></div>
+        <div id="timeline" class="flow"></div>
+        <div class="row">
+          <button id="addVisitBtn" class="sub">場所を手で足す</button>
+          <button id="dayMapBtn" class="sub">地図で見る</button>
+        </div>
+      </div>
+      <div>
+        <h2><label for="memo">メモ</label></h2>
+        <textarea id="memo" name="memo" rows="5" placeholder="例: 受付は裏口。7時から入れる…"></textarea>
+        <div class="hint" id="memoSaved" aria-live="polite">書くと自動で保存されます。</div>
+
+        <h2>写真・書類</h2>
+        <div id="files" class="files"></div>
+        <label class="check"><input type="checkbox" id="shrinkImg" checked> 大きい写真は小さくして保存する（長い辺 2000px）</label>
+      </div>
+    </div>
+  </section>
+
+  <!-- カレンダー -->
+  <section id="tab-calendar" class="tab">
+    <div class="daynav">
+      <button id="prevMonth" class="icon" aria-label="前の月"><svg class="ic" aria-hidden="true"><use href="#i-l"/></svg></button>
+      <label class="daytitle"><b id="monthTitle"></b><small>さわると月を選べます</small><input type="month" id="monthPick" name="month" aria-label="月を選ぶ"></label>
+      <button id="nextMonth" class="icon" aria-label="次の月"><svg class="ic" aria-hidden="true"><use href="#i-r"/></svg></button>
+    </div>
+    <div id="calGrid" class="cal"></div>
+    <p class="legend"><span><i class="dot d-積地"></i>積み</span><span><i class="dot d-降地"></i>降ろし</span><span><i class="dot d-memo"></i>メモ・写真</span><span>数字は走った km</span></p>
+    <h2>この月のまとめ</h2>
+    <div id="monthSum"></div>
+    <div class="row"><button id="exportXlsx">Excel で書き出す</button><button id="exportPrint" class="sub">印刷・PDF</button></div>
+    <details id="undatedBox" class="todo" hidden><summary id="undatedSum"></summary>
+      <p class="hint">紙に日付が書いてなく、タイムラインとも合わせきれなかった運行記録です。日付が分かったら選んで「この日に入れる」を押してください。</p>
       <div id="undatedList"></div></details>
-    <div id="driveBar" class="drivebar" hidden><span id="driveMsg"></span> <button id="driveBtn" class="sub" hidden></button></div>
-    <div id="daySummary" class="summary"></div>
-    <div class="row"><button id="nearBtnDiary" class="sub">📍 近くの大型OK</button></div>
-
-    <h2>運転・休憩のチェック <small>（目安・改善基準告示 2024年4月〜）</small></h2>
-    <div id="dayCheck" class="check-panel"></div>
-
-    <h2>行った場所 <small id="tlCount"></small></h2>
-    <div id="timeline" class="timeline"></div>
-    <div class="row">
-      <button id="addVisitBtn" class="sub">＋ 場所を手で追加</button>
-      <button id="dayMapBtn" class="sub">この日を地図で見る</button>
-    </div>
-
-    <h2>積み降ろし・荷待ち <small id="stopCount"></small></h2>
-    <div id="arrivals" hidden></div>
-      <div id="stops" class="timeline"></div>
-    <div class="row"><button id="addStopBtn" class="sub">＋ 積み降ろしを追加</button></div>
-
-    <h2>メモ</h2>
-    <textarea id="memo" rows="6" placeholder="積み地・降ろし地、待機時間、気づいたことなど"></textarea>
-    <div class="hint" id="memoSaved"></div>
-
-    <h2>添付（写真・PDF など）</h2>
-    <div class="row">
-      <label class="filebtn">＋ ファイルを追加<input type="file" id="addFiles" multiple accept="image/*,application/pdf,.pdf,.txt,.csv,.xlsx,.docx" hidden></label>
-      <label class="check"><input type="checkbox" id="shrinkImg" checked> 写真を縮小して保存（長辺2000px）</label>
-    </div>
-    <div id="files" class="files"></div>
-
-    <h2>記録のある日</h2>
-    <div id="dayList" class="daylist"></div>
   </section>
 
-  <!-- 地図 -->
-  <section id="tab-map" class="tab">
-    <div class="filters" data-for="map"></div>
-    <div class="row"><button id="nearBtnMap" class="sub">📍 近くの大型OK（近い順10件）</button></div>
-    <div id="nearList" class="spotlist"></div>
-    <div id="map"></div>
-    <div id="mapNote" class="hint"></div>
+  <!-- 停める場所 -->
+  <section id="tab-spots" class="tab">
+    <button id="nearBtn" class="wide big"><svg class="ic" aria-hidden="true"><use href="#i-near"/></svg>いまいる所から近い順にさがす</button>
+    <div class="filters"></div>
+    <div class="spotbar"><span id="listCount" class="hint" aria-live="polite"></span>
+      <div class="seg" role="group" aria-label="表示の切り替え"><button data-view="list" class="on" aria-pressed="true">リスト</button><button data-view="map" aria-pressed="false">地図</button></div></div>
+    <div id="spotListBox"><div id="spotList" class="spotlist"></div><button id="moreBtn" class="sub wide" hidden>もっと見る</button></div>
+    <div id="mapBox" hidden><div id="map"></div><div id="mapNote" class="hint"></div></div>
   </section>
 
-  <!-- 一覧 -->
-  <section id="tab-list" class="tab">
-    <div class="filters" data-for="list"></div>
-    <div class="row"><button id="nearBtn" class="sub">📍 現在地から近い順</button><span id="listCount" class="hint"></span></div>
-    <div id="spotList" class="spotlist"></div>
-    <button id="moreBtn" class="sub wide" hidden>もっと見る</button>
-  </section>
-
-  <!-- 取り込み・設定 -->
+  <!-- 設定 -->
   <section id="tab-settings" class="tab">
-    <h2>Googleマップのタイムラインを取り込む</h2>
-    <p class="hint">スマホのGoogleマップ →「設定」→「位置情報とプライバシー」→「タイムラインをエクスポート」で作った <b>Timeline.json</b>、
-      または昔の Google Takeout の <b>zip</b> か <b>Semantic Location History</b> の月別 JSON（複数可）を選びます。日ごとに日報へ並びます（何度取り込んでも重なりません）。</p>
-    <label class="filebtn">タイムラインのファイルを選ぶ<input type="file" id="tlFiles" multiple accept=".json,.zip,application/json,application/zip" hidden></label>
-    <div id="tlResult" class="result"></div>
+    <h2>PC とスマホの連携</h2>
+    <div id="syncCard" class="sync">
+      <p id="syncState" class="syncstate"></p>
+      <div id="syncRows"></div>
+      <div class="row"><button id="syncNow">今すぐ同期する</button></div>
+      <p class="hint" id="syncHelp"></p>
+      <button id="driveOff" class="sub mini" hidden>連携をやめる</button>
+    </div>
 
-    <h2>運行記録（指示書のスクショ・配車表の写真）を取り込む</h2>
-    <p class="hint">PC で <code>python tools\build_unko_bundle.py</code> を動かして作った <b>unko_import.zip</b> を選びます。指示書の積地・降地が日報の「積み降ろし」に入り、
-      その日のタイムラインの訪問に時刻で結び付けて、行き先の名前を付けます（結び付けた場所は「登録した場所」にも入るので、ほかの日にも名前が付きます）。画像はその運行日の添付になります。</p>
-    <label class="filebtn">unko_import.zip を選ぶ<input type="file" id="unkoFile" accept=".zip,application/zip" hidden></label>
-    <div id="unkoResult" class="result"></div>
+    <h2>Google マップの記録を入れる</h2>
+    <p>スマホの Google マップで<b>「設定」→「位置情報とプライバシー」→「タイムラインをエクスポート」</b>を押してできたファイルを選びます。</p>
+    <p class="hint" id="tlHint">何度入れても重なりません。昔の Google Takeout の zip や月別の JSON も選べます。</p>
+    <label class="filebtn">タイムラインのファイルを選ぶ<input type="file" id="tlFiles" name="timeline" multiple accept=".json,.zip,application/json,application/zip" class="vh"></label>
+    <div id="tlResult" class="result" aria-live="polite"></div>
 
-    <h2>登録した場所（荷主・倉庫など）</h2>
-    <p class="hint">日報の場所の「場所を登録」で登録すると、その近く（半径150m）の訪問に、過去の日も含めて名前が自動で付きます。</p>
-    <div id="placeList" class="spotlist"></div>
+    <h2>覚えた場所</h2>
+    <p class="hint">荷主や倉庫の名前です。日報の行から「この場所の名前を覚える」を押すと増えます。近くに寄った日は、過去の分にも名前が付きます。</p>
+    <details class="fold"><summary id="placeSum">一覧を見る</summary><div id="placeList" class="spotlist"></div></details>
 
     <h2>荷主ごとの待ち時間</h2>
-    <div id="waitTable" class="result"></div>
-
-    <h2>月の書き出し</h2>
-    <div class="row">
-      <input type="month" id="monthPick">
-      <button id="exportXlsx">Excel（.xlsx）</button>
-      <button id="exportPrint" class="sub">PDF（印刷画面）</button>
-    </div>
-    <p class="hint">PDF は印刷画面で「PDF に保存」を選びます。拘束時間の月合計（原則284時間・労使協定で310時間）も出ます。</p>
-
-    <h2>スポットのデータ</h2>
-    <p class="hint" id="spotInfo"></p>
-    <div class="row">
-      <button id="reloadSpots" class="sub">サーバーから読み込み直す</button>
-      <label class="filebtn sub">ファイルから取り込む（spots.json）<input type="file" id="spotFile" accept=".json,application/json" hidden></label>
-    </div>
-
-    <div id="phoneBox" hidden>
-      <h2>スマホへ（自動）</h2>
-      <p class="hint">この PC で開いているあいだ、日報が変わるとスマホ用ファイル（運行記録のスクショ・スポット入り）を Google ドライブの truck-diary フォルダに自動で置き直します。スマホのアプリは開くたびにそれを読みます。</p>
-      <div class="hint" id="phoneInfo"></div>
-    </div>
-    <div id="driveSettings" hidden>
-      <h2>Google ドライブから自動で読み込む</h2>
-      <p class="hint" id="driveState"></p>
-      <div class="row"><button id="driveOff" class="sub" hidden>ドライブとのつながりを切る</button></div>
-    </div>
+    <details class="fold" id="waitBox"><summary>一覧を見る</summary><div id="waitTable" class="result"></div></details>
 
     <h2>バックアップ</h2>
-    <p class="hint">日報・メモ・添付を 1 つの zip にまとめます。データはこの端末のブラウザの中にだけ保存されているので、定期的にバックアップしてください。
-      PC（Chrome / Edge）では保存先フォルダ（例 Google ドライブの中の <b>truck-diary</b> フォルダ）を一度選ぶと、次からはボタン1つで保存できます。スマホでは「共有」から Google ドライブに保存できます。</p>
+    <p>日報・メモ・写真を 1 つのファイルにまとめて残します。</p>
     <div class="row">
       <button id="backupFolder">フォルダに保存</button>
-      <button id="pickFolder" class="sub">保存先フォルダを選ぶ</button>
+      <button id="backupShare" class="sub">共有して保存</button>
       <button id="backupDownload" class="sub">ダウンロード</button>
-      <button id="backupShare" class="sub">共有（スマホ）</button>
-      <button id="backupLight" class="sub" title="写真・PDF・スポットも全部入れてまとめます（同じ画像は1回だけ）">スマホへ移す用</button>
     </div>
-    <div class="hint" id="backupInfo"></div>
+    <div class="hint" id="backupInfo" aria-live="polite"></div>
     <div class="row">
-      <label class="filebtn sub">バックアップから復元（zip）<input type="file" id="restoreFile" accept=".zip,application/zip" hidden></label>
+      <label class="filebtn sub">バックアップから戻す<input type="file" id="restoreFile" name="restore" accept=".zip,application/zip" class="vh"></label>
+      <button id="pickFolder" class="sub">保存先のフォルダを変える</button>
     </div>
-    <div id="restoreResult" class="result"></div>
+    <div id="restoreResult" class="result" aria-live="polite"></div>
 
-    <h2>停められた記録を truck-spots に渡す</h2>
-    <p class="hint">日報で「大型OKだった」に印を付けた場所を、truck-spots の <code>data/driver_confirmed.json</code> の形で書き出します。truck-spots の export を動かすと「確実」に上がります。</p>
-    <button id="exportDriver" class="sub">driver_confirmed.json を書き出す</button>
-
-    <h2>この端末の保存容量</h2>
+    <h2>入っているデータ</h2>
+    <div id="dataInfo"></div>
     <p class="hint" id="storageInfo"></p>
+
+    <details class="fold"><summary>くわしい設定（ふだんは使いません）</summary>
+      <h3>運行記録（指示書・配車表の写真）を入れる</h3>
+      <p class="hint">PC で <code>python tools\build_unko_bundle.py</code> を動かして作った unko_import.zip を選びます。PC のアプリでは自動で入ります。</p>
+      <label class="filebtn sub">unko_import.zip を選ぶ<input type="file" id="unkoFile" name="unko" accept=".zip,application/zip" class="vh"></label>
+      <div id="unkoResult" class="result" aria-live="polite"></div>
+      <h3>停める場所のデータ</h3>
+      <p class="hint" id="spotInfo"></p>
+      <div class="row"><button id="reloadSpots" class="sub">読み込み直す</button>
+        <label class="filebtn sub">spots.json を選ぶ<input type="file" id="spotFile" name="spots" accept=".json,application/json" class="vh"></label></div>
+      <h3>スマホ用ファイルを手で作る</h3>
+      <p class="hint">連携が使えないときのためのものです。写真・書類・停める場所も全部入ります。スマホの「バックアップから戻す」で選びます。</p>
+      <button id="backupLight" class="sub">スマホ用ファイルを作る</button>
+      <h3>「大型で停められた」場所を書き出す</h3>
+      <p class="hint">truck-spots の data フォルダに置く driver_confirmed.json を作ります。</p>
+      <button id="exportDriver" class="sub">driver_confirmed.json を書き出す</button>
+    </details>
   </section>
 </main>
 
-<nav class="tabs">
-  <button data-tab="diary" class="active">📝<span>日報</span></button>
-  <button data-tab="map">🗺️<span>地図</span></button>
-  <button data-tab="list">📋<span>一覧</span></button>
-  <button data-tab="settings">⚙️<span>取り込み</span></button>
-</nav>
-
+<div id="status" class="toast" role="status" aria-live="polite"></div>
 <dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
 <div id="printArea"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="" defer></script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

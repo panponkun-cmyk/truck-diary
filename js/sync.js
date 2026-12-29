@@ -1,0 +1,129 @@
+// PC とスマホの記録を合わせる決まり。DOM も DB も使わない（Node でテストできる）。
+// ・1 つ 1 つの記録（場所の名前・積み降ろし・メモなど）に「手で直した時刻」を付け、あとから直したほうを残す。
+//   日ごとの updatedAt は、タイムラインの取り込みだけでも新しくなるので、手直しの新旧には使わない。
+// ・消したものは「消した印」を残す（もう片方から戻ってこないように）。
+// ・メモを両方で書いていたら、どちらも残す（つなげる）。
+import { eventKey } from './timeline.js';
+
+/** 手で直す欄。タイムラインから来る欄（時刻・位置）とは別に扱う */
+export const USER_FIELDS = ['label', 'note', 'parked', 'parkedAt', 'hidden'];
+const later = (a, b) => ((a || '') > (b || '') ? a : b) || '';
+
+/** 同じ日の中に、手で入れた中身があるか */
+export function hasUserEvent(e) { return !!(e.manual || e.label || e.note || e.parked || e.hidden); }
+export function hasUserStop(x) { return !String(x.src || '').startsWith('unko:') || !!(x.manualDate || x.workStart || x.workEnd); }
+
+// ---------- メモ（どの端末で何回書いたかを数えて、前後か行き違いかを見分ける） ----------
+/** a が b の内容を知ったうえで書かれたものか */
+export function covers(a = {}, b = {}) { return Object.keys(b).every(k => (a[k] || 0) >= b[k]); }
+export function bumpMemo(day, dev, at) { day.memoV = { ...(day.memoV || {}), [dev]: ((day.memoV || {})[dev] || 0) + 1 }; day.memoAt = at; }
+export function mergeMemo(a, b) {
+  const av = a.memoV || {}, bv = b.memoV || {}, at = a.memo || '', bt = b.memo || '';
+  const v = { ...av }; for (const k of Object.keys(bv)) v[k] = Math.max(v[k] || 0, bv[k]);
+  const out = (memo, memoAt) => ({ memo, memoV: v, memoAt });
+  const ac = covers(av, bv), bc = covers(bv, av);
+  if (at === bt) return out(at, later(a.memoAt, b.memoAt));
+  if (ac && !bc) return out(at, a.memoAt || '');
+  if (bc && !ac) return out(bt, b.memoAt || '');
+  // 行き違い（または印のない昔の記録）: 片方がもう片方を含んでいれば長いほう、でなければ両方残す
+  if (at.includes(bt)) return out(at, later(a.memoAt, b.memoAt));
+  if (bt.includes(at)) return out(bt, later(a.memoAt, b.memoAt));
+  // どちらの端末で合わせても同じ文になるように、順番を決めておく
+  const [x, y] = (a.memoAt || '') < (b.memoAt || '') || ((a.memoAt || '') === (b.memoAt || '') && at < bt) ? [at, bt] : [bt, at];
+  return out(`${x}\n――――\n${y}`, later(a.memoAt, b.memoAt));
+}
+
+// ---------- 消した印 ----------
+export function mergeDel(a, b) { const o = { ...(a || {}) }; for (const [k, v] of Object.entries(b || {})) if (typeof v === 'string') o[k] = later(o[k], v); return o; }
+const isDead = (del, id, at) => !!del[id] && del[id] >= (at || '');
+
+/** 手直しの新しいほうを選ぶ。時刻の印がどちらにも無ければ、日ごとの新しさ（newer）で決める */
+const incWins = (cur, inc, newer) => (cur.editedAt || inc.editedAt) ? (inc.editedAt || '') > (cur.editedAt || '') : newer;
+
+/**
+ * 同じ日の記録を合わせる。cur は書き換えず、新しい日を返す。
+ * opt.revive : 手で復元したとき。消した印より、復元するほうを優先する（その時刻を渡す）
+ * opt.keepUnko: 運行記録の積み降ろしは、cur に無ければ足さない（日付は PC が正なので、スマホの古い日付を PC に戻さない）
+ */
+export function mergeDay(cur, inc, opt = {}) {
+  const newer = (inc.updatedAt || '') > (cur.updatedAt || '');
+  const out = { ...cur, events: (cur.events || []).map(e => ({ ...e })) };
+  let del = mergeDel(cur.del, inc.del);
+  if (opt.revive) {
+    del = { ...del };
+    inc = { ...inc, events: (inc.events || []).map(e => del[e.key] ? { ...e, editedAt: opt.revive } : e), stops: (inc.stops || []).map(x => del[x.id] ? { ...x, editedAt: opt.revive } : x) };
+  }
+  // 場所・移動
+  const idx = new Map(out.events.map(e => [e.key || eventKey(e), e]));
+  for (const x of inc.events || []) {
+    const k = x.key || eventKey(x), o = idx.get(k);
+    if (!o) { const c = { ...x, key: k }; out.events.push(c); idx.set(k, c); continue; }
+    const user = incWins(o, x, newer) ? x : o, keep = {};
+    for (const f of [...USER_FIELDS, 'editedAt']) keep[f] = user[f];
+    if (newer) Object.assign(o, x);
+    for (const f of Object.keys(keep)) if (keep[f] === undefined) delete o[f]; else o[f] = keep[f];
+  }
+  out.events = out.events.filter(e => !isDead(del, e.key, e.editedAt)).sort((a, b) => a.start.localeCompare(b.start));
+  // 積み降ろし
+  if (cur.stops || inc.stops) {
+    const stops = (cur.stops || []).map(x => ({ ...x })); const sIdx = new Map(stops.map(x => [x.id, x]));
+    for (const x of inc.stops || []) {
+      if (!x || !x.id) continue;
+      const o = sIdx.get(x.id);
+      if (o) { if (incWins(o, x, newer)) { for (const f of Object.keys(o)) delete o[f]; Object.assign(o, x); } continue; }
+      if (opt.keepUnko && String(x.src || '').startsWith('unko:') && !x.manualDate) continue;
+      const c = { ...x }; stops.push(c); sIdx.set(c.id, c);
+    }
+    out.stops = stops.filter(x => !isDead(del, x.id, x.editedAt));
+  }
+  // 始業・終業
+  const hasW = w => !!(w && (w.start || w.end));
+  if (cur.workAt || inc.workAt) { if ((inc.workAt || '') > (cur.workAt || '')) { out.work = inc.work; out.workAt = inc.workAt; } }
+  else if (hasW(inc.work) && (newer || !hasW(cur.work))) out.work = inc.work;
+  // メモ
+  const m = mergeMemo(cur, inc);
+  out.memo = m.memo; if (Object.keys(m.memoV).length) { out.memoV = m.memoV; out.memoAt = m.memoAt; }
+  // 軌跡（時刻と位置で足し合わせる）
+  if (Array.isArray(inc.track) && inc.track.length) {
+    const seen = new Map((cur.track || []).map(p => [p.join(','), p])); const n = seen.size;
+    for (const p of inc.track) seen.set(p.join(','), p);
+    if (seen.size !== n) out.track = [...seen.values()].sort((a, b) => a[2] - b[2]);
+  }
+  if (Object.keys(del).length) out.del = del;
+  out.updatedAt = later(cur.updatedAt, inc.updatedAt);
+  return out;
+}
+
+/** 登録した場所を合わせる。戻り値 { places, del } */
+export function mergePlaces(cur, inc, delA, delB) {
+  const del = mergeDel(delA, delB), m = new Map((cur || []).map(p => [p.id, p]));
+  for (const p of inc || []) { const o = m.get(p.id); if (!o || (p.editedAt || '') > (o.editedAt || '')) m.set(p.id, p); }
+  return { places: [...m.values()].filter(p => !isDead(del, p.id, p.editedAt)), del };
+}
+
+/** 添付が消した印より新しいか（復元し直したものは revivedAt が付く） */
+export function fileAlive(f, del) { return !isDead(del || {}, f.id, f.revivedAt || f.addedAt); }
+
+/** 前の版で手直しした分に、印を付ける（1 回だけ）。印があっても、その後に前の版で直した日なら付け直す。変えたら true */
+export function stampOld(day, dev) {
+  let n = 0; const at = day.updatedAt || '';
+  for (const e of day.events || []) if (e.editedAt ? e.editedAt < at : hasUserEvent(e)) { e.editedAt = at; n++; }
+  for (const x of day.stops || []) if (x.editedAt ? x.editedAt < at : hasUserStop(x)) { x.editedAt = at; n++; }
+  if ((day.memo || '').trim() && !day.memoV) { bumpMemo(day, dev, at); n++; }
+  if (day.work && (day.work.start || day.work.end) && !day.workAt) { day.workAt = at; n++; }
+  return n > 0;
+}
+
+/**
+ * 同期ファイルに入れる形にする。前の版（日ごとの updatedAt の新しいほうでメモなどを丸ごと入れ替える）が読んでも、
+ * タイムラインの取り込みだけで新しくなった日が、スマホで書いた分を消さないように、updatedAt は手で直した時刻にする。
+ */
+export function toWire(day) {
+  let at = later(day.memoAt, day.workAt);
+  for (const x of [...(day.events || []), ...(day.stops || [])]) at = later(at, x.editedAt);
+  return { ...day, updatedAt: at, upd: day.updatedAt || '' };
+}
+export function fromWire({ upd, ...day }) { return { ...day, updatedAt: later(day.updatedAt, upd) }; }
+
+/** 中身のある日か（消した印だけの日は、記録なしとして見せる） */
+export function hasContent(d) { return !!((d.memo || '').trim() || (d.events || []).length || (d.track || []).length || (d.stops || []).length || d.work?.start || d.work?.end); }

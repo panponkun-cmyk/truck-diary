@@ -75,10 +75,12 @@ function setSpots(data) {
   // 取り込んだファイルも同じ道を通るので、座標は数値か null、URL は https だけにする
   S.base = (data.spots || []).filter(s => s && typeof s === 'object').map(s => {
     const lat = numOrNull(s.lat, -90, 90), lng = numOrNull(s.lng, -180, 180), ok = lat != null && lng != null;
+    // Google で探した位置は、期限の日まで、近い順・ナビにだけ使う（nomap: 規約により、この地図には出さない）
+    const G = !ok && s.g && typeof s.g === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(s.g.until) && s.g.until >= today() ? { lat: numOrNull(s.g.lat, -90, 90), lng: numOrNull(s.g.lng, -180, 180) } : null, g = G && G.lat != null && G.lng != null ? G : null;
     const str = k => (s[k] == null ? '' : String(s[k]));  // 項目が欠けたファイルでも一覧・並べ替えが止まらないように
     return { ...s, id: str('id'), name: str('name'), kind: str('kind'), pref: str('pref'), region: regionOf(str('pref')), addr: str('addr'), conf: str('conf') || '不明',
       basis: str('basis'), checked: str('checked'), driver: str('driver'), place_id: str('place_id'),
-      lat: ok ? lat : null, lng: ok ? lng : null, url: /^https:\/\//i.test(s.url || '') ? s.url : '' };
+      lat: ok ? lat : g ? g.lat : null, lng: ok ? lng : g ? g.lng : null, nomap: !!g, g: undefined, url: /^https:\/\//i.test(s.url || '') ? s.url : '' };
   });
   S.spotsMeta = { version: data.version, generated_at: data.generated_at, count: S.base.length, from: data.from || '' };
   remix();
@@ -160,7 +162,7 @@ function osmHtml(s) {
     <div class="osmsrc">OSM の駐車場の形からの目安で、実際に停められるかとは別です。<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></div></div>`;
 }
 
-const navUrl = s => `https://www.google.com/maps/dir/?api=1&destination=${Number(s.lat)},${Number(s.lng)}`;
+const navUrl = s => `https://www.google.com/maps/dir/?api=1&destination=${Number(s.lat)},${Number(s.lng)}${s.place_id ? `&destination_place_id=${encodeURIComponent(s.place_id)}` : ''}`;
 function spotHtml(s, withDist) {
   const dist = withDist && S.myPos && s.lat != null ? `<span class="far">${(haversine(S.myPos, s) / 1000).toFixed(1)} km</span>` : '';
   return `${dist}<div class="name">${esc(s.name)}</div>
@@ -174,7 +176,7 @@ function spotHtml(s, withDist) {
 function spotActs(s, onMap = false) {
   const url = s.url || (s.lat != null ? gmapsPoint(s.lat, s.lng) : '');
   return `${s.lat != null ? `<a class="btn" href="${esc(navUrl(s))}" target="_blank" rel="noopener">ナビ</a>` : ''}
-    ${s.lat != null && !onMap ? `<button type="button" class="mini sub" data-act="spotOnMap" data-id="${esc(s.id)}">地図</button>` : ''}
+    ${s.lat != null && !s.nomap && !onMap ? `<button type="button" class="mini sub" data-act="spotOnMap" data-id="${esc(s.id)}">地図</button>` : ''}
     <button type="button" class="mini sub" data-act="spotToDay" data-id="${esc(s.id)}">日報に入れる</button>
     ${url ? `<a class="btn sub" href="${esc(url)}" target="_blank" rel="noopener">店の情報</a>` : ''}`;
 }
@@ -213,7 +215,7 @@ $('#nearBtnDiary').addEventListener('click', showNear);
 // ---------- 進む方向でさがす ----------
 const aheadHits = () => aheadSpots(S.spots.filter(s => S.filter.conf.has(s.conf) && kindPass(s)), S.myPos, S.ahead);
 /** 県のだいたいの位置（停める場所の平均）。通信しないで方向を決めるため */
-function prefPos(pref) { const l = S.base.filter(s => s.pref === pref && s.lat != null); return l.length ? { lat: l.reduce((n, s) => n + s.lat, 0) / l.length, lng: l.reduce((n, s) => n + s.lng, 0) / l.length } : null; }
+function prefPos(pref) { const l = S.base.filter(s => s.pref === pref && s.lat != null && !s.nomap); return l.length ? { lat: l.reduce((n, s) => n + s.lat, 0) / l.length, lng: l.reduce((n, s) => n + s.lng, 0) / l.length } : null; }
 const AHEAD_MIN = { near: [0, 30, '30分以内'], mid: [30, 60, '30分から1時間'], far: [60, 120, '1時間から2時間'], all: [0, 120, '2時間以内'] };
 async function aheadDialog() {
   const pos = await whereAmI(); if (!pos) return;
@@ -336,7 +338,7 @@ function focusMe() {
   const me = [S.myPos.lat, S.myPos.lng];
   if (S.meMarker) S.meMarker.remove();
   S.meMarker = L.circleMarker(me, { radius: 9, color: '#fff', weight: 3, fillColor: '#0b57a4', fillOpacity: 1 }).bindPopup('いまいる所').addTo(S.map);
-  S.map.fitBounds([me, ...(S.ahead ? aheadHits() : nearSpots(S.myPos)).map(x => [x.s.lat, x.s.lng])], { padding: [30, 30], maxZoom: 14 });
+  S.map.fitBounds([me, ...(S.ahead ? aheadHits() : nearSpots(S.myPos)).filter(x => !x.s.nomap).map(x => [x.s.lat, x.s.lng])], { padding: [30, 30], maxZoom: 14 });
 }
 function popupHtml(s) { return `<div>${spotHtml(s)}<div class="acts">${spotActs(s, true)}</div></div>`; }
 function drawSpots() {
@@ -344,15 +346,15 @@ function drawSpots() {
   S.spotLayer.clearLayers();
   const list = S.ahead ? aheadHits().map(x => x.s) : filteredSpots(); let n = 0;
   for (const s of list) {
-    if (s.lat == null) continue;
+    if (s.lat == null || s.nomap) continue;
     n++;
     L.circleMarker([s.lat, s.lng], { radius: 8, color: '#fff', weight: 1.5, fillColor: COLOR[s.conf] || '#888', fillOpacity: s.approx ? 0.55 : 0.95, dashArray: s.approx ? '3 3' : null })
       .bindPopup(() => popupHtml(s), { maxWidth: 300 }).addTo(S.spotLayer);
   }
-  $('#mapNote').textContent = `緑＝確実、オレンジ＝たぶん停められる場所です。${list.length > n ? `位置の分からない ${list.length - n} 件はリストにだけ出ます。` : ''}薄い点は、おおよその位置です。`;
+  $('#mapNote').textContent = `緑＝確実、オレンジ＝たぶん停められる場所です。${list.length > n ? `ほかの ${list.length - n} 件はリストにだけ出ます。` : ''}薄い点は、おおよその位置です。`;
 }
 function showSpotOnMap(id) {
-  const s = S.spotsById.get(id); if (!s || s.lat == null) return;
+  const s = S.spotsById.get(id); if (!s || s.lat == null || s.nomap) return;
   showTab('map');
   setTimeout(() => {
     if (!S.map) return;
@@ -773,7 +775,7 @@ function evMenu(ev) {
     ${item('editEv', '名前・メモを書く')}${item('stopFromVisit', 'ここで積み降ろしをした')}
     ${item('parked', ev.parked ? '「大型で停められた」を取り消す' : 'ここは大型で停められた')}
     ${ev.lat != null ? item('placeAdd', 'この場所の名前を覚える') : ''}
-    ${s && s.lat != null ? `<button type="button" data-act="spotOnMap" data-id="${esc(s.id)}">停める場所の情報を見る</button>` : ''}
+    ${s && s.lat != null && !s.nomap ? `<button type="button" data-act="spotOnMap" data-id="${esc(s.id)}">停める場所の情報を見る</button>` : ''}
     ${ev.lat != null ? `<a href="${esc(gmapsPoint(ev.lat, ev.lng, ev.placeId))}" target="_blank" rel="noopener">Google マップで開く</a>` : ''}
     ${item('hideEv', ev.manual ? 'この場所を消す' : ev.hidden ? '日報に戻す' : '日報から隠す')}</div>
     <div class="row end"><button value="cancel" class="sub">閉じる</button></div>`);
@@ -1681,6 +1683,10 @@ async function start() {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
   renderUndated();
+  // 裏で開きっぱなしでも、停める場所が増えたら読み直す
+  let spotTag = null;
+  const spotCheck = async () => { try { const r = await fetch('data/spots.json', { method: 'HEAD', cache: 'no-store' }), t = r.ok && (r.headers.get('Last-Modified') || '') + r.headers.get('Content-Length'); if (t && spotTag && t !== spotTag) { await loadSpots(); if (S.map) drawSpots(); if ($('#tab-spots').classList.contains('active')) renderList(); } if (t) spotTag = t; } catch { } };
+  if (S.local) { spotCheck(); setInterval(spotCheck, 5 * 60000); }
   const auto = () => S.local ? pcSync() : (async () => (await db.getMeta('driveOn')) && phoneSync())();
   await auto(); await renderDataInfo(); renderUndated();
   setInterval(auto, S.local ? 60000 : 2 * 60000);

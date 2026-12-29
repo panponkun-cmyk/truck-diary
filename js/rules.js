@@ -250,7 +250,7 @@ export function mixStays(base, answers) {
   const out = base.slice(), own = [];
   for (const [k, a] of ok) {
     const text = `自分が ${a.n} 回泊まった（最後 ${a.last}）`; let hit = -1, bm = 100;
-    for (let i = 0; i < out.length; i++) { const s = out[i]; if (s.lat == null || s.approx || Math.abs(s.lat - a.lat) > 0.002) continue; const m = haversine(s, a); if (m <= bm) { bm = m; hit = i; } }
+    for (let i = 0; i < out.length; i++) { const s = out[i]; if (s.lat == null || s.approx || s.nomap || Math.abs(s.lat - a.lat) > 0.002) continue; const m = haversine(s, a); if (m <= bm) { bm = m; hit = i; } }
     if (hit >= 0) { const s = out[hit]; out[hit] = { ...s, conf: '確実', mine: text, basis: s.mine ? s.basis : `${text}。${s.conf !== '確実' ? `調べた判定は「${s.conf}」: ` : ''}${s.basis || ''}` }; }
     else own.push({ id: 'my:' + k, name: a.name || '自分が停めた場所', kind: OWN_KIND, pref: (/^(?:日本、)?(?:〒?[\d-]+\s*)?(北海道|東京都|京都府|大阪府|.{2,3}県)/.exec(a.addr || '') || [])[1] || '', region: '', addr: a.addr || '', conf: '確実', basis: text, checked: '', driver: '', place_id: '', lat: a.lat, lng: a.lng, url: '', mine: text });
   }

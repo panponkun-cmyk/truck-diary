@@ -308,7 +308,7 @@ export function matchSpot(visit, spots, maxM = 200) {
   }
   let best = null;
   for (const s of spots) {
-    if (s.lat == null || s.approx) continue;  // おおよその座標（町域）は照合に使わない
+    if (s.lat == null || s.approx || s.nomap) continue;  // おおよその座標（町域）は照合に使わない
     if (Math.abs(s.lat - visit.lat) > 0.01 || Math.abs(s.lng - visit.lng) > 0.012) continue;
     const d = haversine(visit, s);
     if (d <= maxM && (!best || d < best.dist)) best = { spot: s, dist: d };

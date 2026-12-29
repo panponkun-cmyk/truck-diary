@@ -34,6 +34,23 @@ export function mergeMemo(a, b) {
   return out(`${x}\n――――\n${y}`, later(a.memoAt, b.memoAt));
 }
 
+// ---------- 同じ仕事の積み降ろしをまとめる ----------
+/** まとめて外した印。とても古い時刻にして、手で直した分（editedAt がある）は、どの端末でも消えないようにする */
+export const MERGED = '2000-01-01T00:00:00.000Z';
+/** groups: [[残す id, まとめる id, …], …]。同じ日にある分だけをまとめる。手で直した分があれば、そちらを残す。外した件数を返す */
+export function foldStops(day, groups) {
+  let n = 0; const at = new Map((day.stops || []).map(x => [x.id, x])), hand = x => !!(x.editedAt || hasUserStop(x));
+  for (const g of groups) {
+    const have = g.map(id => at.get(id)).filter(Boolean); if (have.length < 2) continue;
+    const keep = have.find(hand) || have[0];
+    for (const x of have) if (x !== keep && !hand(x)) { at.delete(x.id); day.del = mergeDel(day.del, { [x.id]: MERGED }); n++; }
+  }
+  if (n) day.stops = day.stops.filter(x => at.has(x.id));
+  return n;
+}
+/** 運行記録の空いている欄を、もう片方から埋める（書いてある欄は変えない） */
+export function fillStop(o, x) { for (const f of ['time', 'timeNote', 'company', 'address', 'contact', 'tel', 'cargo', 'more']) if (!(o[f] || '').length && (x[f] || '').length) o[f] = x[f]; }
+
 // ---------- 消した印 ----------
 export function mergeDel(a, b) { const o = { ...(a || {}) }; for (const [k, v] of Object.entries(b || {})) if (typeof v === 'string') o[k] = later(o[k], v); return o; }
 const isDead = (del, id, at) => !!del[id] && del[id] >= (at || '');
@@ -52,7 +69,7 @@ export function mergeDay(cur, inc, opt = {}) {
   let del = mergeDel(cur.del, inc.del);
   if (opt.revive) {
     del = { ...del };
-    inc = { ...inc, events: (inc.events || []).map(e => del[e.key] ? { ...e, editedAt: opt.revive } : e), stops: (inc.stops || []).map(x => del[x.id] ? { ...x, editedAt: opt.revive } : x) };
+    inc = { ...inc, events: (inc.events || []).map(e => del[e.key] ? { ...e, editedAt: opt.revive } : e), stops: (inc.stops || []).map(x => del[x.id] && (del[x.id] !== MERGED || x.editedAt) ? { ...x, editedAt: opt.revive } : x) };
   }
   // 場所・移動
   const idx = new Map(out.events.map(e => [e.key || eventKey(e), e]));
@@ -72,14 +89,15 @@ export function mergeDay(cur, inc, opt = {}) {
       if (!x || !x.id) continue;
       const o = sIdx.get(x.id);
       if (o) {
-        const oldLink = Object.fromEntries(LINK_FIELDS.map(f => [f, o[f]])), linkV = o.linkV || 0;
+        const prev = { ...o }, oldLink = Object.fromEntries(LINK_FIELDS.map(f => [f, o[f]])), linkV = o.linkV || 0;
         if (incWins(o, x, newer)) { for (const f of Object.keys(o)) delete o[f]; Object.assign(o, x); }
+        if (!o.editedAt && String(o.src || '').startsWith('unko:')) { fillStop(o, prev); fillStop(o, x); }
         // 手で直していない積み降ろしは、結び付け方の新しいほうに合わせる（住所の位置で選び直した分を、もう片方の端末にも渡す）
         const v = x.linkV || 0;
         if (!o.editedAt && v !== linkV) { const from = v > linkV ? x : oldLink; for (const f of LINK_FIELDS) if (from[f] === undefined) delete o[f]; else o[f] = from[f]; }
         continue;
       }
-      if (opt.keepUnko && String(x.src || '').startsWith('unko:') && !x.manualDate) continue;
+      if (opt.keepUnko && String(x.src || '').startsWith('unko:') && !x.manualDate && !(x.editedAt && del[x.id] === MERGED)) continue;
       const c = { ...x }; stops.push(c); sIdx.set(c.id, c);
     }
     out.stops = stops.filter(x => !isDead(del, x.id, x.editedAt));

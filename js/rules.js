@@ -292,7 +292,7 @@ export function companies(days) {
       if (!m.has(key)) m.set(key, { key, names: new Map(), list: [], tels: new Map(), people: new Map(), addrs: new Map(), cargo: new Map(), pos: null });
       const c = m.get(key), v = x.visitKey && ev.get(x.visitKey), t = stopTimes(x);
       add(c.names, x.company); add(c.tels, x.tel); add(c.people, x.contact); add(c.addrs, x.address); add(c.cargo, x.cargo);
-      c.list.push({ date: d.date, kind: x.kind, id: x.id, src: String(x.src || ''), time: x.time || '', note: x.note || '', wait: t.waitMin, work: t.workMin, stay: v && v.end ? Math.round((ms(v.end) - ms(v.start)) / 60000) : null });
+      c.list.push({ date: d.date, kind: x.kind, id: x.id, src: String(x.src || ''), more: Array.isArray(x.more) ? x.more : [], time: x.time || '', note: x.note || '', wait: t.waitMin, work: t.workMin, stay: v && v.end ? Math.round((ms(v.end) - ms(v.start)) / 60000) : null });
       if (v && v.lat != null) c.pos = { lat: v.lat, lng: v.lng }; else if (!c.pos && Array.isArray(x.geo) && x.geo[2] <= 3) c.pos = { lat: x.geo[0], lng: x.geo[1] };
     }
   }
@@ -302,7 +302,7 @@ export function companies(days) {
     // いた時間の平均には、泊まり（6時間以上）を入れない
     // 同じ仕事のスクショが何枚もあることがある。同じ日の積み（降ろし）は 1 回と数え、いた時間・待ち時間の分かるほうを残す
     const one = new Map(); for (const x of c.list) { const k = x.date + x.kind, o = one.get(k); if (!o || (o.stay == null && x.stay != null) || (o.wait == null && x.wait != null)) one.set(k, x); }
-    c.pics = c.list.map(x => ({ src: x.src, date: x.date })); c.list = [...one.values()];
+    c.pics = c.list.flatMap(x => [x.src, ...x.more.map(i => 'unko:' + i)].map(src => ({ src, date: x.date }))); c.list = [...one.values()];
     const w = c.list.map(x => x.wait).filter(x => x != null), st = c.list.map(x => x.stay).filter(x => x != null && x < 360);
     return { key: c.key, name: top(c.names)[0], count: c.list.length, last: c.list[0].date, list: c.list, pics: c.pics, tels: top(c.tels), people: top(c.people), addrs: top(c.addrs), cargo: top(c.cargo), pos: c.pos, waitAvg: avg(w), waitMax: w.length ? Math.max(...w) : null, waitN: w.length, stayAvg: avg(st), stayN: st.length };
   }).sort((a, b) => b.last.localeCompare(a.last) || b.count - a.count);

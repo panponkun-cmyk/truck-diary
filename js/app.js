@@ -4,7 +4,7 @@ import { createZip, createZipDeflate, readZip, crc32 } from './zip.js';
 import * as drive from './drive.js';
 import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, farLink, stayPlaces, stayAnswer, mixStays, OWN_KIND, aheadSpots, companies, coKey, osmInfo, RULES, REGIONS, regionOf } from './rules.js';
 import { makeXlsx } from './xlsx.js';
-import { bumpMemo, hasContent, mergeDel, mergePlaces, mergeStays, fileAlive, stampOld, toWire, fromWire, USER_FIELDS } from './sync.js';
+import { bumpMemo, foldStops, fillStop, hasContent, mergeDel, mergePlaces, mergeStays, fileAlive, stampOld, toWire, fromWire, USER_FIELDS } from './sync.js';
 
 // ---------- 小道具 ----------
 const $ = s => document.querySelector(s);
@@ -1241,6 +1241,7 @@ function unkoStop(st, date) {
   return { id: st.id, date, kind: ['積地', '降地'].includes(st.kind) ? st.kind : 'その他', company: String(st.company || ''), address: String(st.address || ''),
     contact: String(st.contact || ''), tel: String(st.tel || ''), cargo: String(st.cargo || ''), time: /^\d{1,2}:\d{2}$/.test(st.time || '') ? st.time : '',
     timeNote: String(st.time_note ?? st.timeNote ?? ''), note: String(st.note || ''), src: 'unko:' + String(st.img || ''), linkV: LINKV, ...(geoOf(st.geo) ? { geo: geoOf(st.geo) } : {}),
+    ...(Array.isArray(st.more) && st.more.length ? { more: st.more.filter(i => ID_RE.test(i)) } : {}),
     ...(/^\d{4}-\d{2}-\d{2}$/.test(st.arrive_date || st.arriveDate || '') && (st.arrive_date || st.arriveDate) < date ? { arriveDate: st.arrive_date || st.arriveDate } : {}) };
 }
 /** PC の運行記録（正）に合わせて、違う日に入っている積み降ろし・画像を外す。手で日付を入れた分（manualDate）は残す。直した件数を返す */
@@ -1355,6 +1356,8 @@ async function importUnko(f) {
     // 0) 前の取り込みで違う日に入っていた分・日付未確定になった分を外す（手で日付を入れた分はそのまま）
     const truth = new Map(u.stops.filter(st => st && ID_RE.test(st.id)).map(st => [st.id, DATE_RE.test(st.date) ? st.date : '']));
     for (const st of u.undated || []) if (st && ID_RE.test(st.id)) truth.set(st.id, '');
+    const group = new Map();  // 同じ仕事の画像が何枚もある分: 残す id → まとめる id
+    for (const st of u.merged || []) if (st && ID_RE.test(st.id) && ID_RE.test(st.to)) { truth.set(st.id, DATE_RE.test(st.date) ? st.date : ''); group.set(st.to, [...(group.get(st.to) || [st.to]), st.id]); }
     const keepFiles = new Set();
     for (const im of u.images) if (im && ID_RE.test(im.id)) {
       const ds = (im.dates || []).filter(d => DATE_RE.test(d));
@@ -1383,6 +1386,7 @@ async function importUnko(f) {
           if (o && !o.manualDate && String(o.src || '').startsWith('unko:') && (o.arriveDate !== n.arriveDate || o.note !== n.note)) {
             if (n.arriveDate) o.arriveDate = n.arriveDate; else delete o.arriveDate; o.note = n.note;
           }
+          if (o && !o.manualDate && !o.editedAt && String(o.src || '').startsWith('unko:')) fillStop(o, n);
           continue;
         }
         have.add(st.id);
@@ -1402,6 +1406,8 @@ async function importUnko(f) {
       toPut.push(day);
     }
     for (const day of toPut) { status(`運行記録を反映中… ${day.date}`, 0); await db.putDay(day); nDays++; }
+    // 同じ仕事の重なりを 1 件にまとめる（結び付きは、このあと選び直す。画像は全部その日に残る）
+    let nFold = 0; if (group.size) for (const d of await db.allDays()) { const n = foldStops(d, group.values()); if (n) { nFold += n; fixStopLinks(d); await db.putDay(d); } }
     nLinked += await relinkStops(new Map(u.stops.filter(x => x && geoOf(x.geo)).map(x => [x.id, geoOf(x.geo)])));
     // 2) 構内図・案内のメモを場所へ
     for (const im of u.images) if (im && typeof im.place_hint === 'string' && im.place_hint.trim() && typeof im.memo === 'string' && im.memo) {
@@ -1435,7 +1441,7 @@ async function importUnko(f) {
       images: u.images.filter(im => im && ID_RE.test(im.id) && !(im.dates || []).some(d => DATE_RE.test(d)) && !(u.undated || []).some(st => st && st.img === im.id) && !delF[unkoFileId(im.id, UNDATED)])
         .map(im => ({ img: im.id, name: String(im.orig_name || im.id), memo: String(im.memo || ''), placeHint: String(im.place_hint || '') })) };
     await db.setMeta('unkoUndated', und);
-    out.textContent = `運行記録を取り込みました\n積み降ろし: ${nStops} 件（${nDays} 日）・そのうち訪問に結び付けた ${nLinked} 件` + (nFixed ? `\n日付を直した・外した分: ${nFixed} 件` : '') + `\n日付未確定: 積み降ろし ${und.stops.length} 件・画像 ${und.images.length} 枚（カレンダーの下に一覧）\n登録した場所: 新しく ${nPlaces} か所\n添付した画像: ${nFiles} 件` + (noImg.length ? `\n⚠ zip に入っていなかった画像: ${noImg.length} 件（${noImg.slice(0, 5).join('、')}${noImg.length > 5 ? ' ほか' : ''}）` : '') + `\n結び付かなかったものは、その日の「積み降ろし」から訪問を選んで結び付けられます。`;
+    out.textContent = `運行記録を取り込みました\n積み降ろし: ${nStops} 件（${nDays} 日）・そのうち訪問に結び付けた ${nLinked} 件` + (nFixed ? `\n日付を直した・外した分: ${nFixed} 件` : '') + (nFold ? `\n同じ仕事をまとめた分: ${nFold} 件（画像は残しています）` : '') + `\n日付未確定: 積み降ろし ${und.stops.length} 件・画像 ${und.images.length} 枚（カレンダーの下に一覧）\n登録した場所: 新しく ${nPlaces} か所\n添付した画像: ${nFiles} 件` + (noImg.length ? `\n⚠ zip に入っていなかった画像: ${noImg.length} 件（${noImg.slice(0, 5).join('、')}${noImg.length > 5 ? ' ほか' : ''}）` : '') + `\n結び付かなかったものは、その日の「積み降ろし」から訪問を選んで結び付けられます。`;
     if (nStops || nFiles || noImg.length) status(noImg.length ? '運行記録を取り込みました（欠けた画像あり・結果を見てください）' : '運行記録を取り込みました', noImg.length ? 9000 : undefined);
     renderPlaces(); await refreshDay(); renderDataInfo(); renderUndated();
     return true;
@@ -1522,7 +1528,7 @@ async function autoLoadLocal() {
     for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
       const phone = k.startsWith('fromphone'), meta = phone ? 'auto_fp_' + src.name : 'auto_' + k;
-      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d4' : k === 'names' ? '|p1' : k.startsWith('timeline') ? '|t1' : '');  // d4: 住所の位置で結び付ける版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
+      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d5' : k === 'names' ? '|p1' : k.startsWith('timeline') ? '|t1' : '');  // d5: 同じ仕事の重なりをまとめる版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
       if (failed.has(sig) || (await db.getMeta(meta)) === sig) continue;
       await busy(phone ? 'スマホの分を受け取り中…' : k === 'zunlog' ? 'スマホの位置記録を読み込み中…' : k === 'unko' ? '運行記録を読み込み中…' : 'タイムラインを読み込み中…');
       const r = await fetch(src.url, { cache: 'no-store' }); if (!r.ok) { failed.add(sig); continue; }
@@ -1588,7 +1594,7 @@ function pcSync(force = false) {
 async function busyOff() { Y.busy = ''; await renderSync(); }
 
 // ---- スマホ側 ----
-const PULL_FMT = '|s3';  // 読み込み方を変えた版では、同じファイルでも読み直す
+const PULL_FMT = '|s4';  // 読み込み方を変えた版では、同じファイルでも読み直す
 async function phonePull(token) {
   await busy('PC の分を確認中…');
   const { data, full } = await drive.findLatest(token);

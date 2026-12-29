@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine, isVehicle } from './timeline.js';
 import { createZip, createZipDeflate, readZip, crc32 } from './zip.js';
 import * as drive from './drive.js';
-import { checkDay, fmtMin, matchPlace, stopTimes, waitByShipper, suggestVisit, osmInfo, RULES } from './rules.js';
+import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, osmInfo, RULES } from './rules.js';
 import { makeXlsx } from './xlsx.js';
 import { bumpMemo, hasContent, mergeDel, mergePlaces, fileAlive, stampOld, toWire, fromWire } from './sync.js';
 
@@ -37,7 +37,7 @@ const SEM_JA = { HOME: '自宅', INFERRED_HOME: '自宅（推定）', WORK: '職
 
 // ---------- 状態 ----------
 const KINDS = ['コンビニ', '温泉施設', 'コインシャワー', 'エネクスフリート（給油・シャワー）'];
-const S = {
+const S = { names: {},
   spots: [], spotsById: new Map(), spotsMeta: null,
   date: today(), day: null, myPos: null,
   filter: { q: '', conf: new Set(['確実', 'たぶん']), kind: new Set(KINDS), region: '' },
@@ -276,15 +276,14 @@ function showDayOnMap() {
 
 // ---------- 日報 ----------
 function visitLabel(e) {
-  if (e.label) return e.label;
-  if (e.stopName) return e.stopName;
-  if (e.type === 'visit') { const m = matchPlace(e, S.places); if (m) return m.place.name; }
-  const s = e.spotId && S.spotsById.get(e.spotId);
-  if (s) return s.name;
-  if (e.spotName) return e.spotName;
-  if (e.name) return e.name;
-  if (SEM_JA[e.semanticType]) return SEM_JA[e.semanticType];
-  return e.lat != null ? `地点 ${e.lat.toFixed(4)}, ${e.lng.toFixed(4)}` : '（場所不明）';
+  return visitName(e, { places: S.places, names: S.names, spots: S.spotsById, sem: SEM_JA })
+    || (e.lat != null ? `地点 ${e.lat.toFixed(4)}, ${e.lng.toFixed(4)}` : '（場所不明）');
+}
+/** 場所の住所と種類。Google で調べた場所なら Google の住所（近いだけの別の店の種類は出さない） */
+function visitSub(e) {
+  const g = e.placeId && S.names[e.placeId], s = e.spotId && S.spotsById.get(e.spotId);
+  if (g) return [s && s.place_id === e.placeId && s.kind, g.a !== visitLabel(e) && g.a];
+  return [s && s.kind, e.address];
 }
 
 async function loadDay(date) {
@@ -323,7 +322,7 @@ async function emptyHtml() {
 const mins = (a, b) => Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 60000));
 const durJa = n => n >= 60 ? `${Math.floor(n / 60)}時間${n % 60 ? n % 60 + '分' : ''}` : `${n}分`;
 
-// 24 時間の帯: 青=運転、黄=積み降ろし（しま模様=待ち）、灰=停車
+// 24 時間の帯: オレンジ=運転、青緑=積み降ろし（しま模様=待ち）、灰=停車
 function renderChart(day) {
   const d0 = Date.parse(`${day.date}T00:00:00`), H24 = 864e5, seg = [];
   const add = (c, a, b, t) => { const s = Math.max(d0, a), e = Math.min(d0 + H24, b); if (e > s) seg.push({ c, l: (s - d0) / H24 * 100, w: (e - s) / H24 * 100, t }); };
@@ -345,11 +344,11 @@ const noName = e => visitLabel(e).startsWith('地点 ');
 const noteText = x => String(x.note || '').replace(/[;；、\s]*日付の根拠[:：][^\n]*/g, '').trim();
 function stopLine(x) {
   const t = stopTimes(x), tm = k => x[k] ? hm(x[k], S.date) : '';
-  const times = [tm('arrive') && `到着 ${tm('arrive')}`, tm('workStart') && `開始 ${tm('workStart')}`, tm('workEnd') && `終了 ${tm('workEnd')}`].filter(Boolean).join('、');
+  const times = [tm('arrive') && `到着 ${tm('arrive')}`, tm('workStart') && `開始 ${tm('workStart')}`, tm('workEnd') && `終了 ${tm('workEnd')}`].filter(Boolean).map(s => `<span class="nb">${esc(s)}</span>`).join('、');
   const next = S.date !== today() ? null : !x.arrive ? ['arrive', 'いま着いた'] : !x.workStart ? ['workStart', 'いま作業を始めた'] : !x.workEnd ? ['workEnd', 'いま作業が終わった'] : null;
   return `<button class="stopline" data-act="stopEdit" data-k="${esc(x.id)}"><span class="tag ${esc(x.kind)}">${x.kind === '積地' ? '積み' : x.kind === '降地' ? '降ろし' : 'その他'}</span><b>${esc(x.company || '（名前なし）')}</b>
       ${t.waitMin != null || t.workMin != null ? `<span class="hint">${[t.waitMin != null && `待ち ${durJa(t.waitMin)}`, t.workMin != null && `作業 ${durJa(t.workMin)}`].filter(Boolean).join('、')}</span>` : ''}
-      <span class="hint">${esc(times)}${x.arriveDate ? `（${esc(dateJa(x.arriveDate))} に着いて、この日に${x.kind === '積地' ? '積み' : '降ろし'}）` : ''}</span>
+      <span class="hint">${times}${x.arriveDate ? `（${esc(dateJa(x.arriveDate))} に着いて、この日に${x.kind === '積地' ? '積み' : '降ろし'}）` : ''}</span>
       <span class="hint">${[x.time && `指示書 ${x.time}`, x.timeNote, x.address, x.cargo && '荷物 ' + x.cargo].filter(Boolean).map(esc).join('、')}</span>${noteText(x) ? `<span class="note">${esc(noteText(x))}</span>` : ''}</button>
     ${next ? `<button class="step wide" data-act="stopStep" data-k="${esc(x.id)}" data-f="${next[0]}">${next[1]}</button>` : ''}`;
 }
@@ -362,10 +361,10 @@ function renderDay() {
       const car = isVehicle(e.mode);
       return { at: e.start, html: `<div class="v mv ${car ? 'car' : ''}" data-row="${esc(e.key)}"><div></div><div>${esc(car ? '運転' : modeJa(e.mode))}${e.distanceM ? ` ${(e.distanceM / 1000).toFixed(1)} km` : ''}${e.end ? `、${durJa(mins(e.start, e.end))}` : ''}</div></div>` };
     }
-    const s = e.spotId && S.spotsById.get(e.spotId), st = byKey.get(e.key); if (st) byKey.delete(e.key);
+    const st = byKey.get(e.key); if (st) byKey.delete(e.key);
     return { at: e.start, html: `<div class="v ${st ? 'stop' : ''}" data-row="${esc(e.key)}"><div class="t">${hm(e.start, S.date)}${e.end ? `<small>〜${hm(e.end, S.date)}</small>` : ''}</div>
       <div><button class="body" data-act="evMenu" data-k="${esc(e.key)}"><span class="name">${esc(noName(e) ? '名前のない場所' : visitLabel(e))}</span>
-        <span class="hint">${e.hidden ? '<span class="tag">隠した場所</span>' : ''}${e.parked ? '<span class="tag ok">大型で停められた</span>' : ''}${[e.end && `${durJa(mins(e.start, e.end))}いた`, s && s.kind, e.address, noName(e) && 'さわると名前を付けられます', e.manual && '手で入れた場所'].filter(Boolean).map(esc).join('、')}</span>
+        <span class="hint">${e.hidden ? '<span class="tag">隠した場所</span>' : ''}${e.parked ? '<span class="tag ok">大型で停められた</span>' : ''}${[e.end && `${durJa(mins(e.start, e.end))}いた`, ...visitSub(e), noName(e) && 'さわると名前を付けられます', e.manual && '手で入れた場所'].filter(Boolean).map(esc).join('、')}</span>
         ${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</button>${st ? stopLine(st) : ''}</div></div>` };
   });
   const linked = new Set(rows.length ? shown.filter(e => e.type === 'visit').map(e => e.key) : []);
@@ -483,7 +482,19 @@ function cleanPlace(p) {
   return { id: p.id, name: p.name.trim(), kind: String(p.kind || 'その他'), lat: lat != null && lng != null ? lat : null, lng: lat != null && lng != null ? lng : null,
     radius: numOrNull(p.radius, 30, 2000) ?? 150, note: String(p.note ?? ''), src: String(p.src ?? ''), ...(typeof p.editedAt === 'string' ? { editedAt: p.editedAt } : {}) };
 }
-async function loadPlaces() { S.places = ((await db.getMeta('places')) || []).map(cleanPlace).filter(Boolean); }
+async function loadPlaces() { S.places = ((await db.getMeta('places')) || []).map(cleanPlace).filter(Boolean); S.names = (await db.getMeta('gnames')) || {}; }
+/** Google マップで調べた名前を足す（tools/place_names.py が作る。PC → スマホは同期ファイルに入れて渡す） */
+async function addNames(o) {
+  const next = { ...((await db.getMeta('gnames')) || {}) }; let n = 0;  // 別のタブで入った分を消さないように、保存してあるほうに足す
+  for (const [k, v] of Object.entries(o && typeof o === 'object' ? o : {})) {
+    if (!/^[A-Za-z0-9_-]{10,300}$/.test(k) || !v || typeof v.n !== 'string') continue;
+    const x = { n: v.n.slice(0, 200), a: String(v.a || '').slice(0, 300) };
+    if (!Object.hasOwn(next, k) || next[k].n !== x.n || next[k].a !== x.a) { next[k] = x; n++; }
+  }
+  if (n) await db.setMeta('gnames', next);
+  S.names = next;
+  return n;
+}
 async function savePlaces() { await db.setMeta('places', S.places); }
 function placeDialog(p, isNew) {
   dialog(`<h3>${isNew ? 'この場所の名前を覚える' : '覚えた場所'}</h3>
@@ -860,7 +871,7 @@ async function buildBackup(mode = 'backup') {
   }
   const delFiles = (await db.getMeta('delFiles')) || {}, delPlaces = (await db.getMeta('delPlaces')) || {};
   const manifest = { app: 'truck-diary', format: 1, exportedAt: nowIso(), dev: S.dev, kind: mode, days, files: meta, places: S.places, delFiles, delPlaces };
-  if (mode === 'phone' || mode === 'data') { const sp = await db.getSpots(); if (sp) { const { k, ...rest } = sp; manifest.spots = rest; } manifest.light = true; manifest.acks = (await db.getMeta('acks')) || {}; }
+  if (mode === 'phone' || mode === 'data') { const sp = await db.getSpots(); if (sp) { const { k, ...rest } = sp; manifest.spots = rest; } manifest.light = true; manifest.gnames = (await db.getMeta('gnames')) || {}; manifest.acks = (await db.getMeta('acks')) || {}; }
   if (up) manifest.fromPhone = true;
   else {  // 運行記録の日付（PC が正）: スマホで違う日に入っていた分を外すため
     const truth = {}; for (const d of days) for (const x of d.stops || []) if (String(x.src || '').startsWith('unko:') && !x.manualDate) truth[x.id] = d.date;
@@ -964,6 +975,7 @@ async function restoreBackup(f, { auto = false, filesOnly = false } = {}) {
       if (auto) for (const x of await db.allFiles()) if (!fileAlive(x, delF)) await db.deleteFile(x.id);
       const pl = mergePlaces(S.places, (Array.isArray(m.places) ? m.places : []).map(cleanPlace).filter(Boolean), await db.getMeta('delPlaces'), cleanDel(m.delPlaces));
       S.places = pl.places; await savePlaces(); if (Object.keys(pl.del).length) await db.setMeta('delPlaces', pl.del);
+      if (m.gnames) await addNames(m.gnames);
       // 4) 運行記録の日付（PC が正）
       if (m.unko && m.unko.truth && typeof m.unko.truth === 'object') {
         await applyUnkoTruth(new Map(Object.entries(m.unko.truth).filter(([k, v]) => ID_RE.test(k) && (v === '' || DATE_RE.test(v)))), new Set((m.unko.files || []).filter(x => typeof x === 'string')));
@@ -1295,7 +1307,7 @@ function whenJa(iso) {
   return day === today() ? `今日 ${t}` : day === addDays(today(), -1) ? `きのう ${t}` : `${dateJa(day)} ${t}`;
 }
 const revNow = () => localStorage.getItem('td-rev') || '0';
-const EXP_FMT = '|s1';
+const EXP_FMT = '|s2';
 /** 右上のボタンと、設定の連携の欄を今の状態に合わせる */
 async function renderSync() {
   const pill = $('#syncPill'); if (!pill || (!S.local && !drive.driveEnabled()) || !S.ready) return;
@@ -1327,7 +1339,7 @@ $('#syncNow').addEventListener('click', () => syncNow());
 function syncNow() { return S.local ? pcSync(true) : phoneSync(true); }
 
 // ---- PC 側 ----
-const srcOrder = k => k.startsWith('timeline') ? 0 : k === 'unko' ? 1 : 2;
+const srcOrder = k => k === 'names' ? -1 : k.startsWith('timeline') ? 0 : k === 'unko' ? 1 : 2;
 const failed = new Set();  // この画面で読めなかったファイル（変わるまで読み直さない）
 async function autoLoadLocal() {
   let man;
@@ -1350,13 +1362,16 @@ async function autoLoadLocal() {
           const acks = (await db.getMeta('acks')) || {}; if (typeof res.m.dev === 'string') acks[res.m.dev] = res.m.exportedAt;
           await db.setMeta('acks', acks); await db.setMeta('phoneBack', res.m.exportedAt); changed(); status('スマホで書いた分が入りました', 6000);
         }
-      } else ok = k === 'unko' ? await importUnko(f) : (await importTimeline([f], true)) > 0;
+      } else if (k === 'names') { if (await addNames(JSON.parse(await f.text()))) { changed(); renderDay(); } ok = true; }
+      else ok = k === 'unko' ? await importUnko(f) : (await importTimeline([f], true)) > 0;
       if (ok) await db.setMeta(meta, sig); else { failed.add(sig); Y.err = `「${src.name}」を読めませんでした。`; }
     }
   };
   // 同じアプリを 2 つのタブで開いても、取り込みは 1 回ずつ
   try { if (navigator.locks) await navigator.locks.request('truck-diary-auto', run); else await run(); }
   finally { Y.busy = ''; await renderSync(); }
+  const g = (await db.getMeta('gnames')) || {};  // 別のタブで入った名前も、この画面に出す
+  if (JSON.stringify(g) !== JSON.stringify(S.names)) { S.names = g; renderDay(); }
   return true;
 }
 /** 変わっていたら、スマホ用のファイルを Google ドライブのフォルダに置く */

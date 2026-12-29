@@ -145,6 +145,25 @@ export function matchPlace(visit, places) {
   return best;
 }
 
+/**
+ * 寄った場所に出す名前。names は Google マップの名前（場所 ID → { n: 名前, a: 住所 }）。
+ * 手で付けた名前 > 手で覚えた場所 > 自宅 > Google マップの名前。Google で調べた場所には、近くの別の店や荷主の名前は付けない。
+ * 分からなければ ''。
+ */
+export function visitName(e, { places = [], names = {}, spots = new Map(), sem = {} } = {}) {
+  if (e.label) return e.label;
+  const g = e.placeId && Object.hasOwn(names, e.placeId) ? names[e.placeId] : null;
+  const mine = matchPlace(e, g ? places.filter(p => !String(p.src || '').startsWith('運行記録')) : places);
+  if (g) {
+    if (mine) return mine.place.name;
+    if (/HOME$/.test(e.semanticType || '')) return sem[e.semanticType] || '自宅';
+    return g.n || e.name || sem[e.semanticType] || '';
+  }
+  if (e.stopName) return e.stopName;
+  if (mine) return mine.place.name;
+  return (e.spotId && spots.get(e.spotId)?.name) || e.spotName || e.name || sem[e.semanticType] || '';
+}
+
 /** 荷主ごとの待ち時間の集計 */
 export function waitByShipper(days) {
   const m = new Map();

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#18212b" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f1efea" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0e11" media="(prefers-color-scheme: dark)">
 <meta name="robots" content="noindex, nofollow">
 <title>トラック日報</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -45,6 +45,7 @@
 <main>
   <!-- 日報 -->
   <section id="tab-diary" class="tab active">
+    <div class="hero">
     <div class="daynav">
       <button id="prevDay" class="icon" aria-label="前の日"><svg class="ic" aria-hidden="true"><use href="#i-l"/></svg></button>
       <label class="daytitle"><b id="dayTitle"></b><small id="daySub"></small><input type="date" id="dayPick" name="day" aria-label="日付を選ぶ"></label>
@@ -54,6 +55,7 @@
 
     <div id="dayChart"></div>
     <div id="daySummary"></div>
+    </div>
     <div id="dayCheck"></div>
 
     <div class="quick">

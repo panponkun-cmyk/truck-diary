@@ -101,7 +101,7 @@ export async function putFile(f) { touch(); return write('files', s => s.put(f))
 export async function deleteFile(id) { touch(); return write('files', s => s.delete(id)); }
 
 export async function getMeta(k) { const r = await req((await store('meta')).get(k)); return r ? r.v : undefined; }
-export async function setMeta(k, v) { if (['places', 'unkoUndated', 'delFiles', 'delPlaces'].includes(k)) touch(); return write('meta', s => s.put({ k, v })); }
+export async function setMeta(k, v) { if (['places', 'gnames', 'unkoUndated', 'delFiles', 'delPlaces'].includes(k)) touch(); return write('meta', s => s.put({ k, v })); }
 
 export async function getSpots() { const r = await req((await store('spots')).get('all')); return r || null; }
 export async function putSpots(data) { touch(); return write('spots', s => s.put({ k: 'all', ...data })); }

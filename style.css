@@ -263,3 +263,8 @@ button.findbar { width: 100%; min-height: 54px; margin: 10px 0 4px; justify-cont
 #stayBox .seg { margin: 10px 0 12px; } #stayBox .wide { margin-top: 10px; }
 dialog h4 { margin: 18px 0 6px; font-size: 16px; } dialog .chips { margin: 12px 0; } dialog .chips label:not(.check) { display: inline-flex; margin: 0; color: var(--ink); } dialog .chips label:has(:checked):not(.check) { color: var(--on-blue); }
 .stopline + .mini { margin: 0 0 8px; }
+/* 場所の名前を確かめる */
+.pkbar { display: flex; align-items: center; gap: 12px; margin: 4px 0 14px; color: var(--sub); font: 600 15px/1 var(--num); } .pkbar progress { flex: 1; height: 8px; appearance: none; border: 0; border-radius: 4px; overflow: hidden; background: var(--field); } .pkbar progress::-webkit-progress-bar { background: var(--field); } .pkbar progress::-webkit-progress-value { background: var(--fill); } .pkbar progress::-moz-progress-bar { background: var(--fill); }
+.pknow { outline: none; font-size: 24px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; } .pknow + .hint { margin: 4px 0 0; }
+.pklist { display: grid; gap: 8px; } .pklist button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 52px; text-align: left; overflow-wrap: anywhere; } .pklist button > .hint { flex: none; margin: 0; }
+.pkown { display: flex; gap: 8px; } .pkown input { flex: 1; margin: 0; } #pk .row.end { flex-wrap: wrap; } #pk .row.end button { flex: 1 1 auto; white-space: nowrap; } #pk .src { font-size: 12.5px; margin: 6px 0 0; } #pkSeen { margin-top: 12px; }

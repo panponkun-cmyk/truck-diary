@@ -149,6 +149,12 @@
     <p class="hint">荷主や倉庫の名前です。日報の行から「この場所の名前を覚える」を押すと増えます。近くに寄った日は、過去の分にも名前が付きます。</p>
     <details class="fold"><summary id="placeSum">一覧を見る</summary><div id="placeList" class="spotlist"></div></details>
 
+    <div id="pickBox" hidden>
+      <h2>場所の名前を確かめる</h2>
+      <p class="hint" id="pickText"></p>
+      <div class="row"><button id="pickGo">名前を確かめる</button><button id="pickSeen" class="sub">見直す</button></div>
+    </div>
+
     <h2>荷主ごとの待ち時間</h2>
     <p class="hint">着いてから出るまでの時間を、行った記録から自動で出します。</p>
     <details class="fold" id="waitBox"><summary>一覧を見る</summary><div id="waitTable" class="result"></div></details>

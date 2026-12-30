@@ -153,6 +153,8 @@ export function matchPlace(visit, places) {
 export function visitName(e, { places = [], names = {}, spots = new Map(), sem = {} } = {}) {
   if (e.label) return e.label;
   const g = e.placeId && Object.hasOwn(names, e.placeId) ? names[e.placeId] : null;
+  const own = g && g.u && g.n && g.n !== g.a, reg = own ? matchPlace(e, places.filter(p => String(p.editedAt || '') > String(g.at || ''))) : null;
+  if (own) return reg ? reg.place.name : g.n;  // 自分で確かめた名前。あとから「覚えた場所」にした名前があれば、そちら
   if (g && e.stopName && !g.w && g.n && g.n === g.a) return e.stopName;  // Google が住所しか知らない所は、指示書の会社の名前
   const mine = matchPlace(e, g ? places.filter(p => !String(p.src || '').startsWith('運行記録')) : places);
   if (g) {

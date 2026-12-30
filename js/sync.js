@@ -161,6 +161,40 @@ export function fromWire({ upd, ...day }) { return { ...day, updatedAt: later(da
 /** 中身のある日か（消した印だけの日は、記録なしとして見せる） */
 export function hasContent(d) { return !!((d.memo || '').trim() || (d.events || []).length || (d.track || []).length || (d.stops || []).length || d.work?.start || d.work?.end); }
 
+const AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+/** 答えの時刻。前の答えより必ず後にする（時計が進んだ端末の答えも、見たうえで直したなら直せるように） */
+export function pickAt(old, now = Date.now()) { const p = AT_RE.test(old || '') ? Date.parse(old) + 1 : 0; return new Date(Math.max(now, p)).toISOString(); }
+/** 「名前を確かめる」の材料の形を整える（PC のファイルも、スマホが受け取った分も通す）。形が違えば null */
+export function cleanChoices(o) {
+  if (!o || !Array.isArray(o.list)) return null;
+  const num = (v, m) => { const n = typeof v === 'number' ? v : NaN; return Number.isFinite(n) && Math.abs(n) <= m ? n : null; }, count = v => Math.max(0, Math.round(num(v, 1e7) || 0));
+  const list = o.list.filter(x => x && typeof x.pid === 'string' && /^[A-Za-z0-9_-]{10,300}$/.test(x.pid) && num(x.lat, 90) != null && num(x.lng, 180) != null).map(x => ({ pid: x.pid, lat: x.lat, lng: x.lng, c: count(x.c), last: /^\d{4}-\d{2}-\d{2}$/.test(x.last || '') ? x.last : '',
+    cands: (Array.isArray(x.cands) ? x.cands : []).filter(c => Array.isArray(c) && typeof c[0] === 'string' && c[0].trim()).slice(0, 6).map(c => [c[0].trim().slice(0, 80), count(c[1])]) }));
+  return { at: AT_RE.test(o.at || '') ? o.at : '', list };
+}
+
+/** 場所の名前を確かめた答えを合わせる（あとから押したほう）。{ 場所ID: { v: ok 合ってる / me 選んだ・書いた / no 名前なしでいい, n, a, at } } */
+export function mergePicks(a, b) {
+  const o = { ...(a || {}) };
+  for (const [k, x] of Object.entries(b && typeof b === 'object' ? b : {})) {
+    if (!/^[A-Za-z0-9_-]{10,300}$/.test(k) || !x || !['ok', 'me', 'no', ''].includes(x.v) || !AT_RE.test(x.at || '')) continue;
+    const n = String(x.n || '').trim().slice(0, 200); if ((x.v === 'ok' || x.v === 'me') && !n) continue;
+    const y = { v: x.v, n: x.v === 'no' || !x.v ? '' : n, a: String(x.a || '').slice(0, 300), at: x.at }, c = Object.hasOwn(o, k) ? o[k] : null;
+    if (!c || y.at > c.at || (y.at === c.at && JSON.stringify(y) > JSON.stringify(c))) o[k] = y;  // 同じ時刻なら、どの端末でも同じほうを選ぶ
+  }
+  return o;
+}
+/** 名前の表に、確かめた名前を重ねる（元の表は変えない） */
+export function withPicks(names, picks) {
+  const o = { ...(names || {}) };
+  for (const [k, x] of Object.entries(picks || {})) {
+    if (!x.v) continue;
+    const g = Object.hasOwn(o, k) ? o[k] : {}, a = x.a || g.a || '';
+    o[k] = { n: x.v === 'no' ? a : x.n, a, u: 1, at: x.at, ...(g.w ? { w: 1 } : {}) };  // 名前なしでいい → 住所を出す
+  }
+  return o;
+}
+
 /** 「停められる・違う」の答えを合わせる（あとから押したほう） */
 export function mergeStays(a, b) {
   const o = { ...(a || {}) };

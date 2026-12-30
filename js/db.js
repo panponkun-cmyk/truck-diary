@@ -61,7 +61,10 @@ export async function mergeDays(list, opt = {}) {
         const cur = g.result; const { local, ...inc } = d;
         const out = mergeDay(cur || { date: d.date, memo: '', events: [] }, inc, opt);
         opt.fix?.(out);
-        if (cur) { if (JSON.stringify(cur) === JSON.stringify(out)) return; nMerged++; } else nNew++;
+        if (cur) {
+          if (JSON.stringify(cur) === JSON.stringify(out)) return; nMerged++;
+          if (cur.updatedAt && out.updatedAt === cur.updatedAt) out.updatedAt = new Date(Date.parse(cur.updatedAt) + 1).toISOString();  // 中身が増えた印。開いたままの画面が、届いた分を消さずに合わせられるように
+        } else nNew++;
         if (opt.mark) out.local = opt.mark;
         s.put(out);
       };
@@ -101,7 +104,14 @@ export async function putFile(f) { touch(); return write('files', s => s.put(f))
 export async function deleteFile(id) { touch(); return write('files', s => s.delete(id)); }
 
 export async function getMeta(k) { const r = await req((await store('meta')).get(k)); return r ? r.v : undefined; }
-export async function setMeta(k, v) { if (['places', 'gnames', 'unkoUndated', 'delFiles', 'delPlaces', 'stays'].includes(k)) touch(); return write('meta', s => s.put({ k, v })); }
+export async function setMeta(k, v) { if (['places', 'gnames', 'unkoUndated', 'delFiles', 'delPlaces', 'stays', 'picks', 'choices'].includes(k)) touch(); return write('meta', s => s.put({ k, v })); }
+
+/** 読んで・変えて・書くまでを 1 つの処理でする（2 枚の画面で同時に変えても、片方が消えない）。fn が undefined を返したら書かない。今の中身を返す */
+export async function updateMeta(k, fn) {
+  const tx = (await open()).transaction('meta', 'readwrite'), s = tx.objectStore('meta'), g = s.get(k); let out, ch = false;
+  g.onsuccess = () => { const old = g.result?.v, v = fn(old); ch = v !== undefined; out = ch ? v : old; if (ch) s.put({ k, v }); };
+  await done(tx); if (ch) touch(); return out;
+}
 
 export async function getSpots() { const r = await req((await store('spots')).get('all')); return r || null; }
 export async function putSpots(data) { touch(); return write('spots', s => s.put({ k: 'all', ...data })); }

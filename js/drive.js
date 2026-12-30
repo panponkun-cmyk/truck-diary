@@ -8,7 +8,7 @@ const UP_NAME = 'truck-diary_スマホから.zip';
 const NAME = 'truck-diary_スマホ用', DATA_NAME = 'truck-diary_データ.zip';  // 写真も入った全部 / 日報だけの軽いほう
 const TOKEN_KEY = 'td-drive-token';
 
-let gisReady = null;
+let gisReady = null, gen = 0;  // gen: 連携をやめるたびに増える。やめたあとに届いた許可は捨てる
 export function loadGis() {
   if (gisReady) return gisReady;
   gisReady = new Promise((res, rej) => {
@@ -28,11 +28,12 @@ export function savedToken() {
 
 /** サインインしてトークンを取る。ボタンを押した直後に呼ぶ（ポップアップがブロックされないように） */
 export async function signIn(prompt = '') {
-  await loadGis();
+  const my = gen; await loadGis();
   return new Promise((res, rej) => {
     const c = google.accounts.oauth2.initTokenClient({
       client_id: DRIVE_CLIENT_ID, scope: SCOPE, prompt,
       callback: r => {
+        if (my !== gen) return rej(new Error('連携をやめました'));
         if (r.error || !r.access_token) return rej(new Error(r.error_description || r.error || 'サインインできませんでした'));
         const has = s => google.accounts.oauth2.hasGrantedAllScopes(r, 'https://www.googleapis.com/auth/drive.' + s);
         if (!has('readonly') || !has('file')) return rej(new Error('許可のチェックが足りません。もう一度押して、出てきた項目すべてにチェックを入れて「続行」してください'));
@@ -47,7 +48,7 @@ export async function signIn(prompt = '') {
 /** 許可を取り直すために、今の印だけ捨てる */
 export function forget() { localStorage.removeItem(TOKEN_KEY); }
 export function signOut() {
-  const t = savedToken(); localStorage.removeItem(TOKEN_KEY);
+  gen++; const t = savedToken(); localStorage.removeItem(TOKEN_KEY);
   if (t && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(t, () => {});
 }
 

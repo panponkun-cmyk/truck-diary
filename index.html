@@ -103,7 +103,7 @@
       <button id="nextMonth" class="icon" aria-label="次の月"><svg class="ic" aria-hidden="true"><use href="#i-r"/></svg></button>
     </div>
     <div id="calGrid" class="cal"></div>
-    <p class="legend"><span><i class="dot d-積地"></i>積み</span><span><i class="dot d-降地"></i>降ろし</span><span><i class="dot d-memo"></i>メモ・写真</span><span>数字は走った km</span></p>
+    <p class="legend"><span><i class="dot d-積地"></i>積み</span><span><i class="dot d-降地"></i>降ろし</span><span><i class="dot d-maybe"></i>たぶん積み降ろし</span><span><i class="dot d-memo"></i>メモ・写真</span><span>数字は走った km</span></p>
     <h2>この月のまとめ</h2>
     <div id="monthSum"></div>
     <div class="row"><button id="exportXlsx">Excel で書き出す</button><button id="exportPrint" class="sub">印刷・PDF</button></div>
@@ -136,6 +136,7 @@
       <div id="syncRows"></div>
       <div class="row"><button id="syncNow">今すぐ同期する</button></div>
       <p class="hint" id="syncHelp"></p>
+      <label class="check" id="autoSyncRow" hidden><input type="checkbox" id="autoSync"> 画面をさわったとき、自動で同期する（Google の画面が数秒出ます）</label>
       <button id="driveOff" class="sub mini" hidden>連携をやめる</button>
     </div>
 

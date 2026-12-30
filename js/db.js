@@ -24,9 +24,11 @@ function open() {
 // 中身が変わった印（PC がスマホ用ファイルを作り直すかどうかの判断に使う）
 let quiet = false;  // ドライブ（PC の分）を読み込むあいだは「スマホで変えた」扱いにしない
 export async function quietly(fn) { quiet = true; try { return await fn(); } finally { quiet = false; } }
-function touch() { if (quiet) return; try { localStorage.setItem('td-rev', String(Date.now())); } catch { /* 無視 */ } }
+let nRev = 0;  // 日報を書くたびに増える数（読み込み中も数える。日報から作った表が古いかどうかの判断に使う）
+export const daysRev = () => nRev;
+function touch() { nRev++; if (quiet) return; try { localStorage.setItem('td-rev', String(Date.now())); } catch { /* 無視 */ } }
 /** 人が手で変えた印。ドライブの読み込み中でも必ず付ける */
-export function touchUser() { try { localStorage.setItem('td-rev', String(Date.now())); } catch { /* 無視 */ } }
+export function touchUser() { nRev++; try { localStorage.setItem('td-rev', String(Date.now())); } catch { /* 無視 */ } }
 function req(r) { return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
 async function store(name, mode = 'readonly') { return (await open()).transaction(name, mode).objectStore(name); }
 // 書き込みは、トランザクションが本当に終わってから完了とする
@@ -34,7 +36,18 @@ async function write(name, fn) { const tx = (await open()).transaction(name, 're
 function done(tx) { return new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); }); }
 
 export async function getDay(date) { return (await req((await store('days')).get(date))) || null; }
-export async function putDay(day) { day.updatedAt = new Date().toISOString(); touch(); return write('days', s => s.put(day)); }
+/** 取り込みで作った日を書く。読んでから書くまでに画面で手直しされていたら、消さずに合わせる（合わせた中身は day にも入れる）。fix: 合わせたあとの日に、もう一度かける直し */
+export async function putDay(day, fix) {
+  touch(); const read = day.updatedAt, tx = (await open()).transaction('days', 'readwrite'), s = tx.objectStore('days'), g = s.get(day.date); day.updatedAt = new Date().toISOString();
+  g.onsuccess = () => { const st = g.result; 
+    if (st && st.updatedAt !== read) {
+      const out = mergeDay(day, st); out.updatedAt = new Date(Math.max(Date.parse(day.updatedAt), Date.parse(st.updatedAt) + 1 || 0)).toISOString(); fix?.(out);
+      for (const k of Object.keys(day)) delete day[k]; Object.assign(day, out);
+    }
+    s.put(day);
+  };
+  return done(tx);
+}
 export async function daysBetween(a, b) { return req((await store('days')).getAll(IDBKeyRange.bound(a, b))); }
 /** 手で直した日を保存する。開いているあいだに同期で中身が変わっていたら、合わせてから書く。書いた日を返す */
 export async function saveDay(day) {

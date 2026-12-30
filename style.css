@@ -268,3 +268,6 @@ dialog h4 { margin: 18px 0 6px; font-size: 16px; } dialog .chips { margin: 12px 
 .pknow { outline: none; font-size: 24px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; } .pknow + .hint { margin: 4px 0 0; }
 .pklist { display: grid; gap: 8px; } .pklist button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 52px; text-align: left; overflow-wrap: anywhere; } .pklist button > .hint { flex: none; margin: 0; }
 .pkown { display: flex; gap: 8px; } .pkown input { flex: 1; margin: 0; } #pk .row.end { flex-wrap: wrap; } #pk .row.end button { flex: 1 1 auto; white-space: nowrap; } #pk .src { font-size: 12.5px; margin: 6px 0 0; } #pkSeen { margin-top: 12px; }
+/* 積み降ろしの推定 */
+.guess { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 8px; } .guess .gb { display: flex; gap: 8px; } .guess .tag.maybe { background: none; border: 1.5px dashed var(--yellow); color: var(--ink); }
+.dot.d-maybe { background: none; border: 2px solid var(--yellow); }

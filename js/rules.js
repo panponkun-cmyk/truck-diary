@@ -336,7 +336,7 @@ export function stayStats(days, nameOf = () => '') {
   const m = new Map(), byPid = new Map(), all = [], nights = new Set();
   for (const d of days) {
     const ev = new Map((d.events || []).map(e => [e.key, e]));
-    for (const e of d.events || []) if (e.type === 'visit' && e.end && !e.hidden && !(e.hierarchy > 0) && e.placeId && !/HOME/.test(e.semanticType || '')) all.push([d.date, e]);
+    for (const e of d.events || []) if (e.type === 'visit' && e.end && !e.hidden && !e.noStop && !(e.hierarchy > 0) && e.placeId && !/HOME/.test(e.semanticType || '')) all.push([d.date, e]);
     for (const x of d.stops || []) {
       const v = (x.visitKey && ev.get(x.visitKey)) || x.prev, co = coName(x, v, nameOf), key = coKey(co); if (!key) continue;
       if (!m.has(key)) m.set(key, { name: co.trim(), got: new Map(), last: '' });
@@ -477,4 +477,35 @@ export function osmInfo(o) {
     flags: (Array.isArray(o.flags) ? o.flags : []).filter(f => typeof f === 'string' && f).slice(0, 6).map(f => f.slice(0, 120)),
     photo: o.photo_check === 'A' || o.photo_check === 'B',
   };
+}
+
+// ---------- 積み降ろしの推定（指示書の無い日） ----------
+// 日報には書き込まず、画面に「たぶん積み降ろし」と出すだけ。決まりは、指示書のある日の答えと比べて決めた（README の v42）
+const G_WORK = /倉庫|物流|運輸|運送|通運|配送|流通センター|ロジ|工場|製作所|製造所|事業所|工業|製鉄|製鋼|製紙|製薬|化学|化成|埠頭|ふ頭|コンテナ|港運|海運|パレット|梱包|デポ|営業所|センター|支店|鋼板|鉄工|DPL|MFLP|GLP|プロロジス|産業|\([株有]\)|株式会社|有限会社|合同会社/;
+const G_SHOP = /ローソン|セブン|ファミリーマート|ミニストップ|ポプラ|apollo|アポロ|ENEOS|エネオス|出光|コスモ石油|エネクス|宇佐美|SS|サービスステーション|給油|石油|道の駅|SA|PA|サービスエリア|パーキング|駐車場|ショッピング|スーパー|ホームセンター|ナフコ|コメリ|コーナン|トライアル|イオン|ゆめ|ドラッグ|コスモス|スポーツ|免許|病院|医療|医院|クリニック|銀行|郵便局|信用金庫|温泉|ホテル|旅館|銭湯|湯|食堂|ランチ|ラーメン|うどん|レストラン|カフェ|マクドナルド|すき家|吉野家|松屋|駅|バス|公園|キャンプ|学校|神社|寺|市役所|警察|文化センター|コミュニティ|福祉|介護|葬|自動車販売|トヨタ|日産|タイヤ|オートバックス|車検|整備|カスタマーセンター|ダイソー|ニトリ|ヤマダ|エディオン|ケーズ|シャワー|ネットカフェ|快活|ジム|ゴルフ|パチンコ|ボウル|カラオケ|フードパーク|トラックステーション|洗車|レンタ|ドコモ|ソフトバンク|直売|モール|プラザ|ガス.*支店/;
+/** 推定に使う表（全部の日から 1 回作る）。own: 職場の名前、seen: 場所ごとの行った日、known: 積み降ろしをしたことがある場所、prev: 次の日の積み降ろしに使われた訪問 */
+export function guessIndex(days, names = {}) {
+  const own = [...new Set(Object.values(names).filter(x => x?.w && x.n).map(x => coKey(x.n.normalize('NFKC').replace(/\(.*$/, '')).slice(0, 5)).filter(x => x.length > 2))], seen = new Map(), known = new Map(), prev = new Set(), rec = [];
+  const byDate = new Map(days.map(d => [d.date, d])), hit = (d, k) => { const e = (d?.events || []).find(e => e.key === k); if (e?.placeId) known.set(e.placeId, (known.get(e.placeId) || 0) + 1); };
+  for (const d of [...days].sort((a, b) => a.date.localeCompare(b.date))) {
+    const p = new Set((d.events || []).filter(e => e.type === 'visit' && e.placeId).map(e => e.placeId)); if (p.size) rec.push(d.date);
+    for (const k of p) { if (!seen.has(k)) seen.set(k, []); seen.get(k).push(d.date); }
+    for (const x of d.stops || []) { if (x.kind === 'その他') { if (x.prev) prev.add(x.prev.date + '|' + x.prev.key); } else if (x.visitKey) hit(d, x.visitKey); else if (x.prev) { prev.add(x.prev.date + '|' + x.prev.key); hit(byDate.get(x.prev.date), x.prev.key); } }
+  }
+  return { own, seen, known, prev, rec };
+}
+const near30 = (list, date) => { const at = n => new Date(Date.parse(date + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10), a = at(-30), b = at(30); let n = 0; for (const d of list) if (d >= a && d <= b) n++; return n; };
+/** その日の訪問のうち、積み降ろしらしいものの key。15 分以上いた倉庫・工場・会社か、前に積み降ろしをした場所。毎日のように行く所（基地）・職場・店・給油所は入れない */
+export function guessStops(day, ix, names = {}) {
+  const out = new Set(); if (!day || !ix) return out; const stops = day.stops || [], used = new Set(stops.map(x => x.visitKey).filter(Boolean)), open = stops.filter(x => !x.visitKey).map(x => x.company).filter(Boolean);
+  for (const e of day.events || []) {
+    if (e.type !== 'visit' || e.hidden || e.noStop || e.hierarchy > 0 || !e.end || used.has(e.key) || ix.prev.has(day.date + '|' + e.key) || /HOME|WORK/.test(e.semanticType || '')) continue;
+    const g = names[e.placeId] || {}, n = String(e.label || g.n || e.name || '').normalize('NFKC'), min = (Date.parse(e.end) - Date.parse(e.start)) / 60000, k = ix.known.get(e.placeId) || 0;
+    if ((!n && !k) || (g.w && !e.label) || !(min >= 15) || min > (k ? 1440 : 600) || ix.own.some(o => coKey(n).includes(o))) continue;
+    if (G_SHOP.test(n) && k < 2) continue;
+    if (!k) { if (n === String(g.a || '').normalize('NFKC') || !G_WORK.test(n)) continue; const c = near30(ix.seen.get(e.placeId) || [], day.date); if (c >= 8 && c / Math.max(1, near30(ix.rec, day.date)) >= .35) continue; }
+    if (open.some(c => sameCompany(c, n))) continue;  // 指示書はあるが、訪問に付いていないだけの分
+    out.add(e.key);
+  }
+  return out;
 }

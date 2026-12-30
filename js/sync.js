@@ -51,6 +51,28 @@ export function foldStops(day, groups) {
 /** 運行記録の空いている欄を、もう片方から埋める（書いてある欄は変えない） */
 export function fillStop(o, x) { for (const f of ['time', 'timeNote', 'company', 'address', 'contact', 'tel', 'cargo', 'more']) if (!(o[f] || '').length && (x[f] || '').length) o[f] = x[f]; }
 
+/** 「積み降ろしではない」の印を合わせる。名前やメモとは別の時刻で比べる（片方のメモと、もう片方の「違う」が、消し合わない）。前の版は印を知らないので、無いときは何も言っていないものとして扱う */
+export function mergeNoStop(o, x) {
+  const a = o.noStopAt || '', b = x.noStopAt || ''; if (b > a || (b && b === a && x.noStop)) { o.noStop = !!x.noStop; o.noStopAt = b; } return o;
+}
+/** x に手で入れたメモと作業の時刻を、o に引き継ぐ。引き継いだら、手で直した分として扱う（取り込み直しで消えない） */
+export function carryHand(o, x) {
+  let n = 0; if (x.note && !(o.note || '').includes(x.note)) { o.note = [o.note, x.note].filter(Boolean).join('\n'); n++; }
+  for (const f of ['workStart', 'workEnd']) if (!o[f] && x[f]) { o[f] = x[f]; n++; }
+  if (n) o.editedAt = later(o.editedAt, x.editedAt); return o;
+}
+/** 推定から決めた積み降ろし（guess）と同じ訪問に、指示書などの積み降ろしが付いたら 1 件にまとめる（推定どうしなら、あとから決めたほう）。外した件数を返す */
+export function foldGuess(day) {
+  const own = new Map(), better = (a, b) => !a.guess !== !b.guess ? !a.guess : (a.editedAt || '') !== (b.editedAt || '') ? (a.editedAt || '') > (b.editedAt || '') : a.id < b.id;
+  for (const x of day.stops || []) if (x.visitKey && (!own.has(x.visitKey) || better(x, own.get(x.visitKey)))) own.set(x.visitKey, x);
+  const drop = (day.stops || []).filter(x => x.guess && x.visitKey && own.get(x.visitKey) !== x);
+  for (const x of drop) {
+    carryHand(own.get(x.visitKey), x);
+    day.del = mergeDel(day.del, { [x.id]: x.editedAt || MERGED });
+  }
+  if (drop.length) day.stops = day.stops.filter(x => !drop.includes(x)); return drop.length;
+}
+
 // ---------- 消した印 ----------
 export function mergeDel(a, b) { const o = { ...(a || {}) }; for (const [k, v] of Object.entries(b || {})) if (typeof v === 'string') o[k] = later(o[k], v); return o; }
 const isDead = (del, id, at) => !!del[id] && del[id] >= (at || '');
@@ -76,10 +98,11 @@ export function mergeDay(cur, inc, opt = {}) {
   for (const x of inc.events || []) {
     const k = x.key || eventKey(x), o = idx.get(k);
     if (!o) { const c = { ...x, key: k }; out.events.push(c); idx.set(k, c); continue; }
-    const user = incWins(o, x, newer) ? x : o, keep = {};
+    const user = incWins(o, x, newer) ? x : o, keep = {}, ns = mergeNoStop({ noStop: o.noStop, noStopAt: o.noStopAt }, x);
     for (const f of [...USER_FIELDS, 'editedAt']) keep[f] = user[f];
     if (newer) Object.assign(o, x);
     for (const f of Object.keys(keep)) if (keep[f] === undefined) delete o[f]; else o[f] = keep[f];
+    if (ns.noStopAt) Object.assign(o, ns);
   }
   out.events = out.events.filter(e => !isDead(del, e.key, e.editedAt)).sort((a, b) => a.start.localeCompare(b.start));
   // 積み降ろし
@@ -117,6 +140,7 @@ export function mergeDay(cur, inc, opt = {}) {
     if (seen.size !== n) out.track = [...seen.values()].sort((a, b) => a[2] - b[2]);
   }
   if (Object.keys(del).length) out.del = del;
+  foldGuess(out);
   out.updatedAt = later(cur.updatedAt, inc.updatedAt);
   return out;
 }
@@ -153,7 +177,7 @@ export function stampOld(day, dev) {
  */
 export function toWire(day) {
   let at = later(day.memoAt, day.workAt);
-  for (const x of [...(day.events || []), ...(day.stops || [])]) at = later(at, x.editedAt);
+  for (const x of [...(day.events || []), ...(day.stops || [])]) at = later(later(at, x.editedAt), x.noStopAt);
   return { ...day, updatedAt: at, upd: day.updatedAt || '' };
 }
 export function fromWire({ upd, ...day }) { return { ...day, updatedAt: later(day.updatedAt, upd) }; }

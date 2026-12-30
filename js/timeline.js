@@ -259,7 +259,7 @@ export function applyLog(day, events, now, userFields) {
   const list = day.events || [], idx = new Map(list.map(e => [e.key, e])), out = [], gone = [];
   for (const e of list) {
     const x = e.log && inc.get(e.key);
-    if (x) { for (const f of [...userFields, 'editedAt', 'stopName', 'stopAuto']) if (e[f] !== undefined) x[f] = e[f]; } else if (e.log) gone.push(e); else out.push(e);
+    if (x) { for (const f of [...userFields, 'editedAt', 'noStop', 'noStopAt', 'stopName', 'stopAuto']) if (e[f] !== undefined) x[f] = e[f]; } else if (e.log) gone.push(e); else out.push(e);
   }
   for (const [k, x] of inc) {
     out.push(x);
@@ -286,6 +286,7 @@ function moveOver(day, gone, out, now, userFields, need, keep = false) {
     const mine = userFields.some(f => e[f]), st = (day.stops || []).filter(s => s.visitKey === e.key);
     if ((mine || st.length || keep) && !to) { out.push(e); continue; }
     if (to) {
+      if ((e.noStopAt || '') > (to.noStopAt || '')) { to.noStop = e.noStop; to.noStopAt = e.noStopAt; }  // 「積み降ろしではない」の印は、付けた時刻のまま移す
       if (mine) { for (const f of userFields) if (!to[f] && e[f]) to[f] = e[f]; to.editedAt = now; }
       if (st.length && !(day.stops || []).some(s => s.visitKey === to.key)) for (const s of st) { s.visitKey = to.key; to.stopName = e.stopName; to.stopAuto = e.stopAuto; s.editedAt = s.editedAt && now; }
     }

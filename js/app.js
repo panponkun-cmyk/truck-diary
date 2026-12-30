@@ -545,8 +545,9 @@ function visitSub(e) {
 }
 
 async function loadDay(date) {
-  await flushMemo();  // 書きかけのメモを、元の日に確定してから移る
+  await flushMemo().catch(() => status('メモをまだ保存できていません。端末の空き容量を確かめてください', 9000));  // 書きかけのメモを、元の日に確定してから移る
   const day = (await db.getDay(date)) || { date, memo: '', events: [] };
+  if (memoLeft.has(date)) day.memo = memoLeft.get(date).memo;  // まだ書けていないメモも見せる
   const moved = S.date !== date; S.date = date; S.day = day;
   $('#dayPick').value = date;
   $('#dayTitle').textContent = dateJa(date); $('#daySub').textContent = date === today() ? `今日・${date.slice(0, 4)}年` : `${date.slice(0, 4)}年`;
@@ -834,19 +835,28 @@ async function saveDay(day = S.day) {
   changed(); return out;
 }
 let memoTimer = null, memoDay = null;
+let memoSave = null; const memoLeft = new Map();  // memoSave: 書き込みの途中（終わるまで、読み込み直しや日付の移動を待つ） / memoLeft: まだ書けていない日（日付 → 日報）。書けたら外す
 async function saveMemo() {
-  clearTimeout(memoTimer); memoTimer = null; const d = memoDay; memoDay = null; if (!d) return;
-  bumpMemo(d, S.dev, nowIso()); const v = d.memo; const out = await saveDay(d);
-  if (out.memo !== v && out.date === S.date) renderDay();
+  clearTimeout(memoTimer); memoTimer = null; const d = memoDay; memoDay = null; if (d) memoLeft.set(d.date, d); if (!memoLeft.size) return memoSave;
+  const before = memoSave, p = (async () => {
+    if (before) await before.catch(() => {});
+    for (const [k, x] of [...memoLeft]) {
+      bumpMemo(x, S.dev, nowIso()); const v = x.memo, out = await saveDay(x); if (memoLeft.get(k) === x) memoLeft.delete(k);
+      if (out.memo !== v && out.date === S.date) renderDay();
+    }
+  })();
+  memoSave = p;
+  try { await p; } finally { if (memoSave === p) memoSave = null; }  // 書けなかった分は memoLeft に残り、次にもう一度
 }
-async function flushMemo() { if (memoTimer) await saveMemo(); }
+const memoOpen = () => !!(memoTimer || memoDay || memoSave || memoLeft.size);
+async function flushMemo() { if (memoOpen()) await saveMemo(); }
 $('#memo').addEventListener('input', () => {
   S.day.memo = $('#memo').value; memoDay = S.day; $('#memoSaved').textContent = '保存しています…';
   clearTimeout(memoTimer);
-  memoTimer = setTimeout(async () => { const date = S.date; await saveMemo(); if (date === S.date && !memoTimer) $('#memoSaved').textContent = `${hm(nowIso())} に保存しました。`; }, 600);
+  memoTimer = setTimeout(async () => { const date = S.date; try { await saveMemo(); } catch (e) { $('#memoSaved').textContent = 'まだ保存できていません。端末の空き容量を確かめてください。'; return; } if (date === S.date && !memoTimer) $('#memoSaved').textContent = `${hm(nowIso())} に保存しました。`; }, 600);
 });
-window.addEventListener('pagehide', () => { flushMemo(); });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushMemo(); });
+window.addEventListener('pagehide', () => { flushMemo().catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushMemo().catch(() => {}); });
 
 const pickDate = el => { try { el.showPicker(); } catch { /* 対応していないブラウザは、そのまま入力できる */ } };
 $('#dayPick').addEventListener('click', e => pickDate(e.target));
@@ -956,7 +966,7 @@ async function shrink(file) {
   } catch { return file; }
 }
 
-$('#addFiles').addEventListener('change', async e => {
+$('#addFiles').addEventListener('change', e => hold(async () => {
   const list = [...e.target.files]; e.target.value = '';
   if (!list.length) return;
   const targetDate = S.date;  // 途中で日付を変えても、選んだときの日に付ける
@@ -969,7 +979,7 @@ $('#addFiles').addEventListener('change', async e => {
     status(`${dateJa(targetDate)} に ${list.length} 件を入れました`);
   } catch (err) { status('保存できませんでした。端末の空き容量を確かめてください（' + err.message + '）', 9000); }
   renderFiles(); askPersist();
-});
+}));
 /** 添付を消す（消した印を残して、PC・スマホの両方から消す） */
 async function removeFile(id) {
   await db.setMeta('delFiles', { ...((await db.getMeta('delFiles')) || {}), [id]: nowIso() }); await db.deleteFile(id); changed();
@@ -1153,7 +1163,8 @@ async function readTimelineFiles(files) {
   return { events, track, notes };
 }
 // auto: 起動時などの自動の取り込み（見ている日を動かさない）
-async function importTimeline(files, auto = false) {
+function importTimeline(...a) { return hold(() => importTimeline0(...a)); }
+async function importTimeline0(files, auto = false) {
   const out = $('#tlResult'); out.textContent = '読み込み中…';
   await flushMemo();
   const { events, track, notes } = await readTimelineFiles(files);
@@ -1189,7 +1200,8 @@ async function importTimeline(files, auto = false) {
   return nDays;
 }
 /** スマホの位置記録（ZunLogger）を入れる。Google のタイムラインの続きの分だけが入っている */
-async function importLog(f) {
+function importLog(f) { return hold(() => importLog0(f)); }
+async function importLog0(f) {
   await flushMemo();
   const r = parseTimeline(JSON.parse(await f.text())), byDay = groupByDay(r.events), tracks = groupTrackByDay(r.track);
   const old = (await db.allDays()).filter(d => (d.events || []).some(e => e.log)).map(d => d.date); let n = 0;
@@ -1327,7 +1339,8 @@ const cleanDel = o => Object.fromEntries(Object.entries(o && typeof o === 'objec
  * auto: 同期（確認を出さない。消した印も反映する）/ filesOnly: 写真・書類だけ足す
  * 戻り値: null（失敗。理由は #restoreResult）か { m, missing: 中身の無い添付の数, nNew, nMerged, nFiles }
  */
-async function restoreBackup(f, { auto = false, filesOnly = false } = {}) {
+function restoreBackup(...a) { return hold(() => restoreBackup0(...a)); }
+async function restoreBackup0(f, { auto = false, filesOnly = false } = {}) {
   const out = $('#restoreResult'); out.textContent = '読み込んでいます…';
   try {
     const entries = await readZip(f); const map = new Map(entries.map(z => [z.name, z]));
@@ -1629,7 +1642,8 @@ async function relinkStops(geo = new Map(), pid = new Map()) {
   return n;
 }
 
-async function importUnko(f) {
+function importUnko(f) { return hold(() => importUnko0(f)); }
+async function importUnko0(f) {
   const out = $('#unkoResult'); out.textContent = '読み込み中…';
   try {
     await flushMemo();
@@ -1762,6 +1776,21 @@ async function renderDataInfo() {
 // ---------- PC とスマホの連携 ----------
 // PC   : 日報アプリのサーバー（serve_app.py）が、この PC の Google ドライブのフォルダに読み書きする
 // スマホ: Google ドライブに直接つなぐ。PC が置いたファイルを読み、スマホで変えた分を 1 つのファイルに置く
+// ---------- 新しい版への切り替え ----------
+// 開きっぱなしでも、新しい版が入ったら 1 回だけ読み込み直す。書いている・さわっている・取り込んでいる途中は待つ
+let touched = 0; for (const n of ['pointerdown', 'keydown', 'wheel', 'touchmove']) document.addEventListener(n, () => { touched = Date.now(); }, { capture: true, passive: true });  // さいごにさわった時刻
+let holds = 0; async function hold(f) { holds++; try { return await f(); } finally { holds--; } }  // 取り込み・写真の保存など、途中で切ると欠ける仕事
+const typing = () => !!document.activeElement?.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select');
+const inUse = () => { const ago = Date.now() - touched; return !document.hidden && touched > 0 && ago < (typing() ? 10 * 60000 : 60000); };
+let renewed = false; function renew() {
+  if (renewed) return;
+  const wait = () => $('#dlg').open || Y.busy || holds || (!S.ready && performance.now() < 60000) || inUse(), later = ms => { renewed = false; setTimeout(renew, ms); };
+  if (wait()) return later(5000);
+  renewed = true; flushMemo().then(() => (wait() || memoOpen() ? later(5000) : location.reload()), () => later(30000));  // メモを書けないうちは、読み込み直さない。待っている間に何か始まったら、またあとで
+}
+if (globalThis.navigator?.serviceWorker && window.isSecureContext) {  // 開いている途中に切り替わっても取りこぼさないよう、はじめに見張る
+  let had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) renew(); had = true; });  // はじめて入ったときの 1 回目は、読み込み直さない
+}
 const Y = { busy: '', err: '' };  // busy: 今していること / err: 直前の失敗
 function whenJa(iso) {
   const d = new Date(iso); if (!iso || isNaN(d)) return '―';
@@ -1852,7 +1881,7 @@ async function phoneExport() {
   await busy('スマホへ送っています…');
   const put = async (path, b) => {
     const r = await fetch(path, { method: 'POST', headers: { 'X-Truck-Diary': '1', 'Content-Type': 'application/zip' }, body: b.blob }).catch(() => null);
-    if (!r) throw new Error('PC のアプリが止まっています。start_app.cmd で開き直してください。');
+    if (!r) throw new Error('PC のアプリが止まっています。スタートメニューの「トラック日報」で開き直してください。');
     if (!r.ok) throw new Error('Google ドライブのフォルダに書けませんでした。Google ドライブのアプリが動いているか確かめてください。');
   };
   try {
@@ -1873,7 +1902,7 @@ function pcSync(force = false) {
     try {
       if (force) failed.clear();
       if (!failed.size) Y.err = '';
-      if (!(await autoLoadLocal())) { Y.err = 'PC のアプリが止まっています。start_app.cmd で開き直してください。'; return; }
+      if (!(await autoLoadLocal())) { Y.err = 'PC のアプリが止まっています。スタートメニューの「トラック日報」で開き直してください。'; return; }
       // 書いている最中は待つ（1 分落ち着くか、画面を離れたら送る）
       if (!force && document.visibilityState === 'visible' && Date.now() - Number(revNow()) < 60000 && localStorage.getItem('td-exported')) return;
       if (navigator.locks) await navigator.locks.request('truck-diary-export', phoneExport); else await phoneExport();
@@ -2019,7 +2048,8 @@ async function addSlips(files) {
   return n;
 }
 /** 「共有」で届いて、まだ受け取っていない画像を受け取る */
-async function takeShared() {
+function takeShared() { return hold(takeShared0); }
+async function takeShared0() {
   const q = new URLSearchParams(location.search).get('shared'); if (q != null) history.replaceState(null, '', location.pathname + location.hash);
   if (q === '0') status('画像を受け取れませんでした。もう一度「共有」から送ってください', 9000);
   if (!('caches' in window)) return;
@@ -2079,11 +2109,11 @@ async function start() {
   await renderSync();
   const h = location.hash.slice(1); if (h && h !== 'diary') showTab(h);
   if ('serviceWorker' in navigator && window.isSecureContext) {
-    // 新しい版が入ったら 1 回だけ読み込み直す（古い画面のまま動かないように）。書いている途中なら、離れたときに
-    const had = !!navigator.serviceWorker.controller; let done = false;
-    const again = () => { if (done) return; if ($('#dlg').open || document.activeElement === $('#memo')) return void setTimeout(again, 5000); done = true; flushMemo().then(() => location.reload()); };
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) again(); });
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    const reg = () => navigator.serviceWorker.register('sw.js').then(r => {
+      // 開きっぱなしでも、新しい版が出ていないかを見に行く（PC は 1 分おき、スマホは 30 分おきと、画面に戻ったとき）
+      let at = Date.now(); const look = () => { if (navigator.onLine === false && !S.local) return; at = Date.now(); r.update().catch(() => {}); };
+      setInterval(look, S.local ? 60000 : 30 * 60000); document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - at > (S.local ? 5000 : 10 * 60000)) look(); });
+    }).catch(() => setTimeout(reg, 5 * 60000)); reg();
   }
   renderUndated();
   // 裏で開きっぱなしでも、停める場所が増えたら読み直す

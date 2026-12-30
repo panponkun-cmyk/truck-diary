@@ -153,6 +153,7 @@ export function matchPlace(visit, places) {
 export function visitName(e, { places = [], names = {}, spots = new Map(), sem = {} } = {}) {
   if (e.label) return e.label;
   const g = e.placeId && Object.hasOwn(names, e.placeId) ? names[e.placeId] : null;
+  if (g && e.stopName && !g.w && g.n && g.n === g.a) return e.stopName;  // Google が住所しか知らない所は、指示書の会社の名前
   const mine = matchPlace(e, g ? places.filter(p => !String(p.src || '').startsWith('運行記録')) : places);
   if (g) {
     if (mine) return mine.place.name;
@@ -220,9 +221,9 @@ export function farLink(stop, v) {
 const NEAR_M = 150;
 /**
  * 6時間以上いた場所を、近いもの（150m）どうしまとめて、回数の多い順に返す。
- * 自宅・職場は除く。Google の「推定の自宅」は、泊まった SA などにも付くので、100回以上いた所だけを自宅とみなす。
+ * 自宅・職場は除く。職場は、手で付けた印（names の w）だけを見る（Google の「推定の職場」は、よく行く荷主や降ろし先にも付く）。Google の「推定の自宅」は、泊まった SA などにも付くので、100回以上いた所だけを自宅とみなす。
  */
-export function stayPlaces(days, minH = 6) {
+export function stayPlaces(days, minH = 6, names = {}) {
   const cs = [], seen = new Set(), grid = new Map(), cell = (a, b) => `${Math.floor(a * 400)},${Math.floor(b * 400)}`;
   for (const d of days) for (const e of d.events || []) {
     if (e.type !== 'visit' || !e.end || e.lat == null || e.hierarchy > 0 || seen.has(e.key)) continue;
@@ -233,7 +234,7 @@ export function stayPlaces(days, minH = 6) {
     let o = c && c.o;
     if (!o) { o = { lat: e.lat, lng: e.lng, n: 0, sumH: 0, last: '', ev: e, home: 0, sem: 0, parked: false }; cs.push(o); const g = cell(e.lat, e.lng); if (!grid.has(g)) grid.set(g, []); grid.get(g).push(o); }
     o.n++; o.sumH += h; if (d.date > o.last) { o.last = d.date; o.ev = e; } if (e.parked) o.parked = true;
-    if (/^(HOME|WORK)$/.test(e.semanticType || '')) o.home++; else if (/^INFERRED_/.test(e.semanticType || '')) o.sem++;
+    if (e.semanticType === 'HOME' || (e.placeId && Object.hasOwn(names, e.placeId) && names[e.placeId].w)) o.home++; else if (e.semanticType === 'INFERRED_HOME') o.sem++;
   }
   return cs.filter(o => !o.home && !(o.sem && o.n >= 100)).map(o => ({ key: `${o.lat.toFixed(5)},${o.lng.toFixed(5)}`, lat: o.lat, lng: o.lng, n: o.n, avgH: o.sumH / o.n, last: o.last, ev: o.ev, parked: o.parked }))
     .sort((a, b) => b.n - a.n || b.last.localeCompare(a.last));

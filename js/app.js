@@ -33,7 +33,8 @@ function numOrNull(x, lo, hi) { const n = typeof x === 'number' ? x : (typeof x 
 function gmapsPoint(lat, lng, placeId) {
   return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}` + (placeId ? `&query_place_id=${encodeURIComponent(placeId)}` : '');
 }
-const SEM_JA = { HOME: '自宅', INFERRED_HOME: '自宅（推定）', WORK: '職場', INFERRED_WORK: '職場（推定）', SEARCHED_ADDRESS: '検索した住所', ALIASED_LOCATION: '登録した場所' };
+// Google の「職場」の印は、よく行く荷主や降ろし先にも付くので、名前としては出さない
+const SEM_JA = { HOME: '自宅', INFERRED_HOME: '自宅（推定）', SEARCHED_ADDRESS: '検索した住所', ALIASED_LOCATION: '登録した場所' };
 
 // ---------- 状態 ----------
 const KINDS = [OWN_KIND, 'コンビニ', '道の駅', 'SA・PA', '温泉施設', 'コインシャワー', 'エネクスフリート（給油・シャワー）', 'スタンド（給油・シャワー）', 'ネットカフェ', '飲食店・その他'];
@@ -241,7 +242,7 @@ $('#aheadBtn').addEventListener('click', aheadDialog);
 // ---------- 自分が泊まった場所 ----------
 let stayCache = null;
 async function stayList() {
-  const rev = revNow(); if (!stayCache || stayCache.rev !== rev) stayCache = { rev, list: stayPlaces(await db.allDays()) };
+  const rev = revNow(); if (!stayCache || stayCache.rev !== rev) stayCache = { rev, list: stayPlaces(await db.allDays(), 6, S.names) };
   return stayCache.list.map(p => ({ p, a: stayAnswer(p, S.stays) }));
 }
 function closeStays() { S.stayView = ''; $('#stayBox').hidden = true; $('#spotMain').hidden = false; }
@@ -316,7 +317,7 @@ async function findIndex() {
     const mk = e.placeId && !e.label && !e.stopName ? [e.placeId, e.semanticType, e.spotId].join('|') : ''; if (mk && memo.has(mk)) return memo.get(mk);
     const s = e.spotId && S.spotsById.get(e.spotId), addr = S.names[e.placeId]?.a || e.address || ''; let area = areaOf(addr), near = false;
     if (!area && e.lat != null) { const k = e.lat.toFixed(3) + ',' + e.lng.toFixed(3); if (!nears.has(k)) nears.set(k, areaNear(e, pts)); area = nears.get(k); near = !!area; }
-    const r = { name: visitLabel(e), addr: near ? `${area.pref}${area.city} 付近` : addr, area, near, extra: s ? s.name : '' }; if (mk) memo.set(mk, r); return r;
+    const r = { name: visitLabel(e), addr: near ? `${area.pref}${area.city} 付近` : addr, area, near, extra: [s && s.name, S.names[e.placeId]?.w && '職場'].filter(Boolean).join(' ') }; if (mk) memo.set(mk, r); return r;
   };
   const idx = visitIndex(days, info); S.find = { sig, idx }; return idx;
 }
@@ -434,7 +435,7 @@ function visitLabel(e) {
 /** 場所の住所と種類。Google で調べた場所なら Google の住所（近いだけの別の店の種類は出さない） */
 function visitSub(e) {
   const g = e.placeId && S.names[e.placeId], s = e.spotId && S.spotsById.get(e.spotId);
-  if (g) return [s && s.place_id === e.placeId && s.kind, !g.n && g.p === visitLabel(e) ? 'Google マップから消えた場所。近くの住所を出しています' : g.a !== visitLabel(e) && g.a];
+  if (g) return [g.w && '職場', s && s.place_id === e.placeId && s.kind, !g.n && g.p === visitLabel(e) ? / 付近$/.test(g.p) && 'Google マップから消えた場所。近くの店や町の名前を出しています' : g.a !== visitLabel(e) && g.a];
   return [s && s.kind, e.address, e.log && !e.label && / 付近$/.test(e.name) && '店の名前は、Google の記録が来たら入ります'];
 }
 
@@ -642,8 +643,8 @@ async function addNames(o) {
   for (const [k, v] of Object.entries(o && typeof o === 'object' ? o : {})) {
     if (!/^[A-Za-z0-9_-]{10,300}$/.test(k) || !v || typeof v.n !== 'string') continue;
     const near = v.p || (!v.n && Object.hasOwn(next, k) && !next[k].n && next[k].p);  // 前の版の端末から p なしで戻ってきても消さない
-    const x = { n: v.n.slice(0, 200), a: String(v.a || '').slice(0, 300), ...(near ? { p: String(near).slice(0, 200) } : {}) };
-    if (!Object.hasOwn(next, k) || next[k].n !== x.n || next[k].a !== x.a || (next[k].p || '') !== (x.p || '')) { next[k] = x; n++; }
+    const x = { n: v.n.slice(0, 200), a: String(v.a || '').slice(0, 300), ...(near ? { p: String(near).slice(0, 200) } : {}), ...(v.w ? { w: 1 } : {}) };
+    if (!Object.hasOwn(next, k) || next[k].n !== x.n || next[k].a !== x.a || (next[k].p || '') !== (x.p || '') || !!next[k].w !== !!x.w) { next[k] = x; n++; }
   }
   if (n) await db.setMeta('gnames', next);
   S.names = next;
@@ -1569,7 +1570,7 @@ async function autoLoadLocal() {
     for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
       const phone = k.startsWith('fromphone'), meta = phone ? 'auto_fp_' + src.name : 'auto_' + k;
-      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d5' : k === 'names' ? '|p1' : k.startsWith('timeline') ? '|t1' : '');  // d5: 同じ仕事の重なりをまとめる版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
+      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d5' : k === 'names' ? '|p2' : k.startsWith('timeline') ? '|t1' : '');  // d5: 同じ仕事の重なりをまとめる版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
       if (failed.has(sig) || (await db.getMeta(meta)) === sig) continue;
       await busy(phone ? 'スマホの分を受け取り中…' : k === 'zunlog' ? 'スマホの位置記録を読み込み中…' : k === 'unko' ? '運行記録を読み込み中…' : 'タイムラインを読み込み中…');
       const r = await fetch(src.url, { cache: 'no-store' }); if (!r.ok) { failed.add(sig); continue; }
@@ -1635,7 +1636,7 @@ function pcSync(force = false) {
 async function busyOff() { Y.busy = ''; await renderSlips(); await renderSync(); }
 
 // ---- スマホ側 ----
-const PULL_FMT = '|s4';  // 読み込み方を変えた版では、同じファイルでも読み直す
+const PULL_FMT = '|s5';  // 読み込み方を変えた版では、同じファイルでも読み直す
 async function phonePull(token) {
   await busy('PC の分を確認中…');
   const { data, full } = await drive.findLatest(token);

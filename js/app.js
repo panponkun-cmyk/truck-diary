@@ -1275,7 +1275,8 @@ $('#unkoFile').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (f) await importUnko(f);
 });
 // ---------- 運行記録の日付 ----------
-const LINKV = 3;  // 結び付け方の版（2: 住所の位置で選ぶ、3: Google で探した行き先も使う）
+const LINKV = 4;  // 結び付け方の版（2: 住所の位置で選ぶ、3: Google で探した行き先も使う、4: 位置が分からないとき、違う市・コンビニ・SA/PA には付けない）
+const stopInfo = e => ({ name: visitLabel(e), addr: S.names[e.placeId]?.a || e.address || '' });
 const PID_RE = /^[A-Za-z0-9_-]{10,300}$/;
 /** Google マップの、その会社のページ（電話・営業時間・入口の写真が出る） */
 const gmapsPlace = (name, pid) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name)}&query_place_id=${encodeURIComponent(pid)}`;
@@ -1335,7 +1336,7 @@ async function undatedAction(act, i, date) {
     const day = (await db.getDay(date)) || { date, memo: '', events: [] }; day.stops = day.stops || [];
     const { why, img: _i, ...rest } = src; const stop = { ...rest, date, manualDate: true, editedAt: nowIso() };
     if (!day.stops.some(x => x.id === stop.id)) {
-      const v = suggestVisit({ ...stop }, day.events || [], new Set(day.stops.map(x => x.visitKey).filter(Boolean)));
+      const v = suggestVisit({ ...stop }, day.events || [], new Set(day.stops.map(x => x.visitKey).filter(Boolean)), stopInfo);
       if (v) linkStop(day, stop, v, true);
       day.stops.push(stop); day.stops.sort((a, b) => (a.arrive || a.date + 'T' + (a.time || '99')).localeCompare(b.arrive || b.date + 'T' + (b.time || '99')));
       await saveDay(day);
@@ -1377,7 +1378,7 @@ async function relinkStops(geo = new Map(), pid = new Map()) {
       x.linkV = LINKV;
     }
     const used = new Set(day.stops.map(x => x.visitKey).filter(Boolean)), fine = x => Array.isArray(x.geo) && x.geo[2] <= 3;
-    for (const x of mine.filter(x => !x.visitKey).sort((a, b) => fine(b) - fine(a))) { const v = suggestVisit({ ...x, date: day.date }, day.events || [], used); if (v) { linkStop(day, x, v, true); used.add(v.key); if (old.get(x.id) !== v.key) n++; } }
+    for (const x of mine.filter(x => !x.visitKey).sort((a, b) => fine(b) - fine(a))) { const v = suggestVisit({ ...x, date: day.date }, day.events || [], used, stopInfo); if (v) { linkStop(day, x, v, true); used.add(v.key); if (old.get(x.id) !== v.key) n++; } }
     for (const x of day.stops) { const k = coKey(x.company), v = ev.get(x.visitKey); if (!k) continue; if (v && v.lat != null) { if (fine(x) || !x.auto) good.set(k, v); else kept.push(v); } if (fine(x)) addr.set(k, { lat: x.geo[0], lng: x.geo[1] }); }
     if (JSON.stringify([day.stops, day.events.map(e => e.stopId)]) !== before) await db.putDay(day);
   }
@@ -1437,7 +1438,7 @@ async function importUnko(f) {
         }
         have.add(st.id);
         const stop = unkoStop(st, date);
-        const v = suggestVisit({ ...stop, date }, day.events || [], used);
+        const v = suggestVisit({ ...stop, date }, day.events || [], used, stopInfo);
         if (v) { linkStop(day, stop, v, true); used.add(v.key); nLinked++;
           // 結び付けた場所を「登録した場所」へ（同じ名前があれば座標だけ補う）
           if (stop.company && v.lat != null) {
@@ -1574,7 +1575,7 @@ async function autoLoadLocal() {
     for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
       const phone = k.startsWith('fromphone'), meta = phone ? 'auto_fp_' + src.name : 'auto_' + k;
-      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d6' : k === 'names' ? '|p3' : k.startsWith('timeline') ? '|t1' : '');  // d5: 同じ仕事の重なりをまとめる版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
+      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d7' : k === 'names' ? '|p3' : k.startsWith('timeline') ? '|t1' : '');  // d5: 同じ仕事の重なりをまとめる版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
       if (failed.has(sig) || (await db.getMeta(meta)) === sig) continue;
       await busy(phone ? 'スマホの分を受け取り中…' : k === 'zunlog' ? 'スマホの位置記録を読み込み中…' : k === 'unko' ? '運行記録を読み込み中…' : 'タイムラインを読み込み中…');
       const r = await fetch(src.url, { cache: 'no-store' }); if (!r.ok) { failed.add(sig); continue; }

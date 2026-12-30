@@ -194,8 +194,9 @@ export function waitByShipper(days) {
  * ・住所の位置が細かく分かるとき: その近くで 10分以上いた訪問。何か所かあれば、指示書の時刻にいちばん近いもの。近くに訪問が無ければ当てない
  * ・分からないとき: 指示書の時刻の前後 30分で 15分以上いた訪問（市の中心が分かれば、その範囲の中だけ）。
  *   時刻だけで 30分より広げると、4件に3件が違う場所だった（2026-12-30 に実データで確かめた）
+ *   住所と違う市の訪問・コンビニ・SA・PA には当てない。info(訪問) → { name, addr }（分からなければ空）
  */
-export function suggestVisit(stop, visits, used = new Set()) {
+export function suggestVisit(stop, visits, used = new Set(), info = () => null) {
   const g = Array.isArray(stop.geo) ? { lat: stop.geo[0], lng: stop.geo[1], r: stop.geo[2] } : null, fine = g && g.r <= 3;
   const m = /^(\d{1,2}):(\d{2})$/.exec(stop.time || ''), t = m && stop.date ? ms(`${stop.date}T${m[1].padStart(2, '0')}:${m[2]}:00`) : NaN;
   if (!fine && isNaN(t)) return null;
@@ -205,11 +206,23 @@ export function suggestVisit(stop, visits, used = new Set()) {
     const s = ms(v.start), e = ms(v.end), km = g && v.lat != null ? haversine(g, v) / 1000 : null;
     if (e - s < (fine ? 10 : 15) * 60000 || (g && (km == null || km > g.r))) continue;
     const gap = isNaN(t) ? 0 : t >= s && t <= e ? 0 : Math.min(Math.abs(s - t), Math.abs(e - t));
-    if (!fine && gap > 30 * 60000) continue;
+    if (!fine && (gap > 30 * 60000 || !mayBeStop(stop, info(v)))) continue;
     const score = isNaN(t) ? km : gap / 60000 + km / 100;
     if (!best || score < best.score) best = { v, score };
   }
   return best ? best.v : null;
+}
+const REST_RE = /ローソン|セブン.?イレブン|ファミリーマート|ミニストップ|デイリーヤマザキ|サービスエリア|パーキングエリア|道の駅|(?:^|[^A-Z])[SP]A(?:[^A-Z]|$)/, WORK_RE = /センター|工場|倉庫|物流/;
+/** 住所の市区町村。指示書の住所は県名が無いことが多い。郡だけなら郡。町村は郡を外す（「粕屋郡」「糟屋郡」の書き違いがある） */
+export function cityOf(addr) {
+  const s = String(addr || '').normalize('NFKC').replace(/^日本、?\s*|〒?\d{3}-\d{4}\s*/g, '').replace(/^(?:北海道|東京都|京都府|大阪府|.{2,3}県)/, '').replace(/粕屋郡/, '糟屋郡').replace(/惠/g, '恵').trim();
+  const m = /^(?:([^\s\d市区]{1,6}?郡))?([^\s\d]{1,7}?[市区町村]市?)?/.exec(s); return m[2] || m[1] || '';
+}
+/** 位置の分からない積み降ろしの相手になりそうな訪問か */
+export function mayBeStop(stop, v) {
+  if (!v) return true; const name = String(v.name || '').normalize('NFKC'), c = cityOf(stop.address);
+  if (REST_RE.test(name) && !WORK_RE.test(name)) return false;
+  return !c || !v.addr || String(v.addr).normalize('NFKC').replace(/粕屋郡/, '糟屋郡').replace(/惠/g, '恵').includes(c) || (c.length > 2 && name.includes(c.slice(0, -1)));
 }
 /** 自動で結び付けた訪問が、住所から離れすぎているか（市の中心しか分からないときは広めに見る） */
 export function farLink(stop, v) {

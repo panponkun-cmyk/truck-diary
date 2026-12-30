@@ -435,7 +435,7 @@ function visitLabel(e) {
 /** 場所の住所と種類。Google で調べた場所なら Google の住所（近いだけの別の店の種類は出さない） */
 function visitSub(e) {
   const g = e.placeId && S.names[e.placeId], s = e.spotId && S.spotsById.get(e.spotId);
-  if (g) return [g.w && '職場', s && s.place_id === e.placeId && s.kind, !g.n && g.p === visitLabel(e) ? / 付近$/.test(g.p) && 'Google マップから消えた場所。近くの店や町の名前を出しています' : g.a !== visitLabel(e) && g.a];
+  if (g) return [g.w && '職場', s && s.place_id === e.placeId && s.kind, !g.n && g.p === visitLabel(e) ? / 付近$/.test(g.p) && 'Google マップから消えた場所。近くの店や町の名前を出しています' : g.a !== visitLabel(e) && g.a, g.s && g.n === visitLabel(e) && 'いまの Google マップで、この地点にある店'];
   return [s && s.kind, e.address, e.log && !e.label && / 付近$/.test(e.name) && '店の名前は、Google の記録が来たら入ります'];
 }
 
@@ -643,8 +643,8 @@ async function addNames(o) {
   for (const [k, v] of Object.entries(o && typeof o === 'object' ? o : {})) {
     if (!/^[A-Za-z0-9_-]{10,300}$/.test(k) || !v || typeof v.n !== 'string') continue;
     const near = v.p || (!v.n && Object.hasOwn(next, k) && !next[k].n && next[k].p);  // 前の版の端末から p なしで戻ってきても消さない
-    const x = { n: v.n.slice(0, 200), a: String(v.a || '').slice(0, 300), ...(near ? { p: String(near).slice(0, 200) } : {}), ...(v.w ? { w: 1 } : {}) };
-    if (!Object.hasOwn(next, k) || next[k].n !== x.n || next[k].a !== x.a || (next[k].p || '') !== (x.p || '') || !!next[k].w !== !!x.w) { next[k] = x; n++; }
+    const x = { n: v.n.slice(0, 200), a: String(v.a || '').slice(0, 300), ...(near ? { p: String(near).slice(0, 200) } : {}), ...(v.w ? { w: 1 } : {}), ...(v.s ? { s: 1 } : {}) };
+    if (!Object.hasOwn(next, k) || next[k].n !== x.n || next[k].a !== x.a || (next[k].p || '') !== (x.p || '') || !!next[k].w !== !!x.w || !!next[k].s !== !!x.s) { next[k] = x; n++; }
   }
   if (n) await db.setMeta('gnames', next);
   S.names = next;
@@ -1570,7 +1570,7 @@ async function autoLoadLocal() {
     for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
       const phone = k.startsWith('fromphone'), meta = phone ? 'auto_fp_' + src.name : 'auto_' + k;
-      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d5' : k === 'names' ? '|p2' : k.startsWith('timeline') ? '|t1' : '');  // d5: 同じ仕事の重なりをまとめる版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
+      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d5' : k === 'names' ? '|p3' : k.startsWith('timeline') ? '|t1' : '');  // d5: 同じ仕事の重なりをまとめる版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
       if (failed.has(sig) || (await db.getMeta(meta)) === sig) continue;
       await busy(phone ? 'スマホの分を受け取り中…' : k === 'zunlog' ? 'スマホの位置記録を読み込み中…' : k === 'unko' ? '運行記録を読み込み中…' : 'タイムラインを読み込み中…');
       const r = await fetch(src.url, { cache: 'no-store' }); if (!r.ok) { failed.add(sig); continue; }
@@ -1636,7 +1636,7 @@ function pcSync(force = false) {
 async function busyOff() { Y.busy = ''; await renderSlips(); await renderSync(); }
 
 // ---- スマホ側 ----
-const PULL_FMT = '|s5';  // 読み込み方を変えた版では、同じファイルでも読み直す
+const PULL_FMT = '|s6';  // 読み込み方を変えた版では、同じファイルでも読み直す
 async function phonePull(token) {
   await busy('PC の分を確認中…');
   const { data, full } = await drive.findLatest(token);

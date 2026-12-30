@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { parseTimeline, applyLog, dropStale, parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine, isVehicle } from './timeline.js';
 import { createZip, createZipDeflate, readZip, crc32 } from './zip.js';
 import * as drive from './drive.js';
-import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, prevVisit, overnight, coName, farLink, stayPlaces, stayAnswer, mixStays, OWN_KIND, aheadSpots, companies, coKey, stayStats, areaOf, areaNear, visitIndex, findVisits, visitPrefs, nextStops, guessIndex, guessStops, isOff, weekStart, restPlaces, mixRest, legTimes, homeLegTo, areaKey, stopPos, nearTo, osmInfo, RULES, REGIONS, regionOf, findKey } from './rules.js';
+import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, prevVisit, overnight, coName, farLink, stayPlaces, stayAnswer, mixStays, OWN_KIND, aheadSpots, companies, coKey, stayStats, areaOf, areaNear, visitIndex, findVisits, visitPrefs, nextStops, guessIndex, guessStops, isOff, weekStart, restPlaces, mixRest, legTimes, homeLegTo, areaKey, yearSummary, PREF_TILE, stopPos, nearTo, osmInfo, RULES, REGIONS, regionOf, findKey } from './rules.js';
 import { makeXlsx } from './xlsx.js';
 import { bumpMemo, foldStops, foldGuess, carryHand, fillStop, hasContent, mergeDel, mergePlaces, mergeStays, mergePicks, withPicks, pickAt, cleanChoices, fileAlive, stampOld, toWire, fromWire, USER_FIELDS } from './sync.js';
 
@@ -402,7 +402,7 @@ async function coCard(name) {
 const dateFull = d => `${d.slice(0, 4)}年${dateJa(d)}`;
 // ---- 行った場所をさがす（県・市・場所の名前・会社・荷物・年月）。端末の中だけでさがす ----
 async function findIndex() {
-  const sig = [revNow(), S.places.length, Object.keys(S.names).length, S.spots.length].join('|'); if (S.find?.sig === sig) return S.find.idx;
+  const sig = [gixRev(), S.places.length, Object.keys(S.names).length, S.spots.length].join('|'); if (S.find?.sig === sig) return S.find.idx;
   const days = await allDaysShared(), pts = [], memo = new Map(), nears = new Map();
   for (const s of S.spots) if (s.lat != null) { const a = areaOf((s.addr || '').startsWith(s.pref || '-') ? s.addr : (s.pref || '') + (s.addr || '')); if (a?.city) pts.push({ lat: s.lat, lng: s.lng, area: a }); }
   const got = new Set(); for (const d of days) for (const e of d.events || []) if (e.type === 'visit' && e.placeId && e.lat != null && !got.has(e.placeId)) { got.add(e.placeId); const a = areaOf(S.names[e.placeId]?.a); if (a?.city) pts.push({ lat: e.lat, lng: e.lng, area: a }); }
@@ -863,8 +863,8 @@ const addMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d 
 async function renderCalendar() {
   renderUndated();
   const ym = S.month || (S.month = S.date.slice(0, 7)); const [y, m] = ym.split('-').map(Number);
-  $('#monthPick').value = ym; $('#monthTitle').textContent = `${y}年${m}月`;
-  const data = await monthData(ym), gix = data.length ? await guessIx() : null, gs = new Map(data.map(x => [x.d.date, [...guessStops(x.d, gix, S.names).values()]])), maybe = new Map([...gs].map(([d, l]) => [d, l.filter(k => !k).length])), nAuto = [...gs.values()].flat().filter(Boolean).length; const fd = new Set((await db.fileDates()).filter(d => d.startsWith(ym)));
+  $('#monthPick').value = ym; $('#monthTitle').textContent = `${y}年${m}月`; $('#yearBtn').textContent = `${y}年のまとめを見る`;
+  const data = await monthData(ym), gix = data.length ? await guessIx() : null, gs = new Map(data.map(x => [x.d.date, x.c.off ? [] : [...guessStops(x.d, gix, S.names).values()]])), maybe = new Map([...gs].map(([d, l]) => [d, l.filter(k => !k).length])), nAuto = [...gs.values()].flat().filter(Boolean).length; const fd = new Set((await db.fileDates()).filter(d => d.startsWith(ym)));
   if (S.month !== ym) return;
   const by = new Map(data.map(x => [x.d.date, x])); const last = new Date(y, m, 0).getDate(), lead = new Date(y, m - 1, 1).getDay();
   let h = [...WD].map((w, i) => `<div class="wd ${i === 0 ? 'sun' : i === 6 ? 'sat' : ''}">${w}</div>`).join('') + '<div></div>'.repeat(lead);
@@ -876,7 +876,7 @@ async function renderCalendar() {
   }
   $('#calGrid').innerHTML = h;
   const J = monthJudge(data);
-  $('#monthSum').innerHTML = data.length ? `<dl class="kv"><dt>記録のある日</dt><dd>${data.length} 日${data.some(x => x.c.off) ? `<br><small>うち休み ${data.filter(x => x.c.off).length} 日（下の合計に入れていません）</small>` : ''}</dd><dt>拘束の合計</dt><dd>${durJa(J.bindSum)}</dd><dt>運転の合計</dt><dd>${durJa(J.driveSum)}</dd><dt>走った距離</dt><dd>${Math.round(data.reduce((n, x) => n + (x.c.off ? 0 : x.c.driveKm), 0)).toLocaleString()} km</dd><dt>14時間超が3回以上の週</dt><dd>${data.weeks.length ? `${data.weeks.length} 週<br><small>${data.weeks.map(([w, n]) => `${Number(w.slice(5, 7))}/${Number(w.slice(8))}からの週 ${n}回`).join('、')}</small>` : 'なし'}</dd><dt>積み降ろし</dt><dd>${data.reduce((n, x) => n + (x.d.stops || []).length, 0)} 件${nAuto ? `<br><small>ほかに、前と同じ場所で自動 ${nAuto} 件</small>` : ''}${[...maybe.values()].some(Boolean) ? `<br><small>ほかに、たぶん ${[...maybe.values()].reduce((a, b) => a + b, 0)} 件</small>` : ''}</dd></dl><p class="hint">拘束は${esc(J.verdict)}。</p>` : '<p class="hint">この月の記録はありません。</p>';
+  $('#monthSum').innerHTML = data.length ? `<dl class="kv"><dt>記録のある日</dt><dd>${data.length} 日${data.some(x => x.c.off) ? `<br><small>うち休み ${data.filter(x => x.c.off).length} 日（下の合計に入れていません）</small>` : ''}</dd><dt>拘束の合計</dt><dd>${durJa(J.bindSum)}</dd><dt>運転の合計</dt><dd>${durJa(J.driveSum)}</dd><dt>走った距離</dt><dd>${Math.round(data.reduce((n, x) => n + (x.c.off ? 0 : x.c.driveKm), 0)).toLocaleString()} km</dd><dt>14時間超が3回以上の週</dt><dd>${data.weeks.length ? `${data.weeks.length} 週<br><small>${data.weeks.map(([w, n]) => `${Number(w.slice(5, 7))}/${Number(w.slice(8))}からの週 ${n}回`).join('、')}</small>` : 'なし'}</dd><dt>積み降ろし</dt><dd>${data.reduce((n, x) => n + (x.c.off ? 0 : (x.d.stops || []).filter(s => s.kind !== 'その他').length), 0)} 件${nAuto ? `<br><small>ほかに、前と同じ場所で自動 ${nAuto} 件</small>` : ''}${[...maybe.values()].some(Boolean) ? `<br><small>ほかに、たぶん ${[...maybe.values()].reduce((a, b) => a + b, 0)} 件</small>` : ''}</dd></dl><p class="hint">拘束は${esc(J.verdict)}。</p>` : '<p class="hint">この月の記録はありません。</p>';
   $('#exportXlsx').disabled = $('#exportPrint').disabled = !data.length;
 }
 const goMonth = ym => { S.month = ym; renderCalendar(); };
@@ -884,6 +884,51 @@ $('#prevMonth').addEventListener('click', () => goMonth(addMonth(S.month, -1)));
 $('#nextMonth').addEventListener('click', () => goMonth(addMonth(S.month, 1)));
 $('#monthPick').addEventListener('click', e => pickDate(e.target));
 $('#monthPick').addEventListener('change', e => e.target.value && goMonth(e.target.value));
+
+// ---------- 1 年のまとめ ----------
+const PREF_STEP = [1, 5, 20, 50], prefStep = n => PREF_STEP.filter(x => n >= x).length;  // 色の濃さ（1〜4）
+const shortPref = p => p === '北海道' ? p : p.replace(/[都府県]$/, '').slice(0, 2);
+async function yearDialog(year) {
+  const box0 = dialog(`<div id="yrBox"><p class="hint">数えています…</p></div><div class="row end"><button value="cancel" class="sub">閉じる</button></div>`), box = $('#yrBox'); let seq = 0;
+  const keys = (await db.dayKeys()).filter(k => /^\d{4}-/.test(k)).sort(), first = Math.min(year, Number((keys[0] || today()).slice(0, 4))), lastY = Number(today().slice(0, 4));
+  const num = n => Math.round(n).toLocaleString(), hours = m => `${Math.round(m / 60).toLocaleString()}<small>時間</small>`;
+  const draw = async (y, again = 2) => {
+    const my = ++seq, rev = gixRev(), days = await db.daysBetween(`${y - 1}-01-01`, `${y + 1}-01-01`), ix = await guessIx(), idx = await findIndex(); if (my !== seq || !box0.contains(box)) return;
+    if (rev !== gixRev() && again) return draw(y, again - 1);  // 読んでいる間に同期で中身が変わったら、読み直す
+    const s = yearSummary(days, y, ix, S.names, today(), { co: coOf, place: stopPlace }), rest = restPlaces(days.filter(d => d.date.startsWith(String(y))), S.base, ix, S.names, today()).slice(0, 3), prefs = visitPrefs(idx.filter(r => r.date.startsWith(String(y)) && r.date <= today())), pd = new Map(prefs.map(p => [p.pref, p.days]));
+    const nav = `<div class="yrnav"><button type="button" class="icon" data-yr="${y - 1}" aria-label="前の年" ${y <= first ? 'disabled' : ''}><svg class="ic" aria-hidden="true"><use href="#i-l"/></svg></button><h3>${y}年のまとめ</h3><button type="button" class="icon" data-yr="${y + 1}" aria-label="次の年" ${y >= lastY ? 'disabled' : ''}><svg class="ic" aria-hidden="true"><use href="#i-r"/></svg></button></div>`;
+    box.onclick = e => { const b = e.target.closest('[data-yr]'); if (b) go(b); };
+    if (!s.days) { box.innerHTML = nav + `<p>${y}年の仕事の記録はありません。</p>`; return; }
+    const diff = s.km - s.prev.km, same = Math.abs(diff) < s.prev.km * .01, cmp = s.prev.days < 30 ? '' : `前の年${s.prev.whole ? '' : 'の同じ日まで'}${same ? 'とほぼ同じ' : `より ${num(Math.abs(diff))}km ${diff > 0 ? '多い' : '少ない'}`}`, round = s.km / 40075;
+    const max = Math.max(...s.months.map(m => m.km), 1), top = s.months.reduce((b, m, i) => m.km > s.months[b].km || (m.km === s.months[b].km && m.days > s.months[b].days) ? i : b, 0), P = prefs.slice().sort((a, b) => b.days - a.days);
+    const monText = i => { const m = s.months[i]; return `<b>${i + 1}月</b>　${m.days ? `${num(m.km)}km・${m.days}日` : '記録なし'}`; }, prefText = p => `<b>${esc(p)}</b>　${pd.has(p) ? `${pd.get(p)}日` : '行っていません'}`;
+    box.innerHTML = `${nav}
+      <div class="hero yrhero"><span class="hint">走った距離</span><div class="yrkm">${num(s.km)}<small>km</small></div><p>${[round >= .5 && `地球 ${round.toFixed(1)}周分`, cmp].filter(Boolean).join('、')}</p>
+        <dl><div><dt>仕事をした日</dt><dd>${num(s.days)}<small>日</small></dd></div><div><dt>運転</dt><dd>${hours(s.driveMin)}</dd></div><div><dt>行った県</dt><dd>${prefs.length}<small>都道府県</small></dd></div><div><dt>積み降ろし</dt><dd>${num(s.jobs + s.maybe)}<small>回</small></dd></div></dl></div>
+      <h4>月ごとの距離</h4><div class="yrbars">${s.months.map((m, i) => `<button type="button" data-mon="${i}" aria-pressed="${i === top}" aria-label="${i + 1}月 ${m.days ? `${num(m.km)}km ${m.days}日` : '記録なし'}" title="${i + 1}月 ${m.days ? `${num(m.km)}km・${m.days}日` : '記録なし'}"><span class="col"><i style="height:${m.km ? Math.max(2, m.km / max * 100).toFixed(1) : 0}%">${i === top && m.km ? `<em>${num(m.km)}</em>` : ''}</i></span><small>${i + 1}</small></button>`).join('')}</div>
+      <div class="yrpick"><span id="yrMon" aria-live="polite">${monText(top)}</span><button type="button" class="mini sub" data-gomon="${top}">この月を見る</button></div>
+      <h4>行った県</h4><div class="yrmap"><div class="yrkey" aria-hidden="true">${PREF_STEP.map((n, i) => `<span><i class="p${i + 1}"></i>${n}${PREF_STEP[i + 1] ? `〜${PREF_STEP[i + 1] - 1}日` : '日以上'}</span>`).join('')}<span><i></i>なし</span></div>
+        ${Object.entries(PREF_TILE).map(([p, [x, r]]) => `<button type="button" class="p${prefStep(pd.get(p) || 0)}" style="grid-area:${r}/${x}${p === '北海道' ? `/${r + 1}/${x + 2}` : ''}" data-pf="${p}" aria-pressed="${p === P[0]?.pref}" aria-label="${p} ${pd.has(p) ? pd.get(p) + '日' : '行っていません'}" title="${p} ${pd.has(p) ? pd.get(p) + '日' : '行っていません'}">${shortPref(p)}</button>`).join('')}</div>
+      <div class="yrpick"><span id="yrPref" aria-live="polite">${P.length ? prefText(P[0].pref) : '場所の記録がありません'}</span><button type="button" class="mini sub" data-gopf="${esc(P[0]?.pref || '')}" ${P.length ? '' : 'hidden'}>いつ行ったか</button></div>
+      ${s.top.length ? `<h4>よく行った先</h4><ol class="yrtop">${s.top.slice(0, 5).map(p => `<li><span>${esc(p.name)}</span><b>${p.n}日</b></li>`).join('')}</ol>` : ''}
+      ${rest.length ? `<h4>よく停まった所</h4><ol class="yrtop">${rest.map(r => `<li><span>${esc(r.name)}</span><b>${r.n}回</b></li>`).join('')}</ol>` : ''}
+      ${s.best ? `<h4>1日でいちばん走った日</h4><div class="yrpick"><span><b>${esc(dateJa(s.best.date))}</b>　${num(s.best.km)}km</span><button type="button" class="mini sub" data-act="goDay" data-d="${esc(s.best.date)}">この日を見る</button></div>` : ''}
+      <details class="yrnum"><summary>数字の表</summary><table><thead><tr><th>月</th><th>日</th><th>km</th><th>運転</th><th>拘束</th></tr></thead><tbody>${s.months.map((m, i) => `<tr><th>${i + 1}月</th><td>${m.days}</td><td>${num(m.km)}</td><td>${fmtMin(m.driveMin)}</td><td>${fmtMin(m.bindMin)}</td></tr>`).join('')}<tr><th>合計</th><td>${s.days}</td><td>${num(s.km)}</td><td>${fmtMin(s.driveMin)}</td><td>${fmtMin(s.bindMin)}</td></tr></tbody></table>
+        <p>${P.map(p => `${esc(p.pref)} ${p.days}日`).join('、')}</p></details>
+      <p class="hint">${s.off ? `休みの日（${s.off}日）の運転は入れていません。` : ''}${s.maybe ? `積み降ろしのうち ${num(s.maybe)}回は、記録からの推定です。` : ''}${s.unknown ? `拘束時間が分からない日が ${s.unknown}日あり、拘束の合計に入っていません。` : ''}県の日数には、休みの日に行った分も入ります。通っただけの県は入りません。</p>`;
+    const pick = (sel, b) => box.querySelectorAll(sel).forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    const mon = b => { pick('[data-mon]', b); $('#yrMon').innerHTML = monText(Number(b.dataset.mon)); box.querySelector('[data-gomon]').dataset.gomon = b.dataset.mon; }, pref = b => { pick('[data-pf]', b); $('#yrPref').innerHTML = prefText(b.dataset.pf); const g = box.querySelector('[data-gopf]'); g.dataset.gopf = b.dataset.pf; g.hidden = !pd.has(b.dataset.pf); };
+    box.onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.yr) go(b); else if (b.dataset.mon) mon(b); else if (b.dataset.pf) pref(b);
+      else if (b.dataset.gomon) { $('#dlg').close(); showTab('calendar'); goMonth(`${y}-${pad(Number(b.dataset.gomon) + 1)}`); window.scrollTo(0, 0); } else if (b.dataset.gopf) { S.findQ = `${b.dataset.gopf} ${y}年`; findPlace(); }
+    };
+    $('#dlg').scrollTop = 0;
+  };
+  const fail = e => { box.innerHTML = `<p>まとめを作れませんでした: ${esc(e.message)}</p>`; }, go = b => { box.querySelectorAll('.yrnav button').forEach(x => (x.disabled = true)); draw(Number(b.dataset.yr)).catch(fail); };
+  await new Promise(r => setTimeout(r, 30)); await draw(year).catch(fail);
+}
+$('#yearBtn').addEventListener('click', () => yearDialog(Number((S.month || today()).slice(0, 4))));
 
 // ---------- 写真・書類 ----------
 async function renderFiles() {

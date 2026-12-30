@@ -623,3 +623,37 @@ export function legTimes(days, ix, names = {}, gapMin = GAP_MIN) {
 /** 職場のある市から、その住所の市までの区間（職場と同じ市・記録の無い市は null） */
 export const homeLegTo = (legs, addr) => { const a = areaOf(addr), k = areaKey(a); return a?.city ? legs.find(l => l.home && areaKey(l.home === 'a' ? l.b : l.a) === k) || null : null; };
 const localDay = iso => { const d = new Date(iso), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+
+// ---------- 1 年のまとめ（v47） ----------
+/**
+ * 1 年分の合計。休みの日は、月のまとめと同じく入れない。days は前の年の 1 月 1 日から、次の年の 1 月 1 日まで。
+ * of.co(日, 積み降ろし): 会社の名前、of.place(訪問): 場所の名前（職場・家・名前の無い場所は ''）
+ * 前の年とは、同じ月日まででくらべる（今年は今日まで。ほかの年は 12 月 31 日まで）。明日からの予定は入れない。
+ * 戻り値 { year, days（仕事をした日）, off, km, driveMin, bindMin, unknown, jobs, maybe, months: [12 か月], top: [{ name, n（日数）, last }], best: { date, km }, prev: { days, km, whole } }
+ */
+export function yearSummary(days, year, ix, names = {}, today = '', of = {}) {
+  const y = String(year), py = String(Number(y) - 1), by = new Map(days.map(d => [d.date, d])), next = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10), off = d => isOff(d, ix, names, today);
+  const cut = y === today.slice(0, 4) ? today.slice(5) : '12-31', zero = () => ({ days: 0, km: 0, driveMin: 0, bindMin: 0, jobs: 0, maybe: 0 }), months = Array.from({ length: 12 }, zero), out = { year: y, ...zero(), off: 0, unknown: 0, months, top: [], best: null, prev: { days: 0, km: 0, whole: cut === '12-31' } }, places = new Map(), alias = new Map();
+  // よく行った先は、場所ごとに行った日数で数える。場所は Google の場所 ID で決め、場所の名前が同じ ID どうしは 1 つにする。ID の無い積み降ろしは、会社の名前で合わせる
+  const visit = (date, pid, place, company = '') => {
+    const name = place || company, k = coKey(name); if (!k || names[pid]?.w || ix.own.some(o => k.includes(o))) return;
+    const id = (pid && alias.get('p:' + pid)) || (pid && !place ? 'p:' + pid : alias.get('n:' + k) || k); if (pid) alias.set('p:' + pid, id); for (const n of [k, coKey(company)]) if (n && !alias.has('n:' + n)) alias.set('n:' + n, id);
+    if (!places.has(id)) places.set(id, { name, at: new Set() }); places.get(id).at.add(date);
+  };
+  for (const d of [...days].sort((a, b) => a.date.localeCompare(b.date))) {
+    if (d.date.startsWith(py)) { if (d.date.slice(5) <= cut && !off(d)) { const km = drives(d.events).reduce((n, x) => n + x.km, 0); if (km > 0) out.prev.days++; out.prev.km += km; } continue; }
+    if (!d.date.startsWith(y) || (today && d.date > today)) continue; const c = checkDay(d, by.get(next(d.date, -1)) || null, by.get(next(d.date, 1)) || null, off); if (c.off) { out.off++; continue; }
+    const jobs = (d.stops || []).filter(x => x.kind !== 'その他'), guess = guessStops(d, ix, names); if (!(c.driveKm > 0) && !jobs.length && !guess.size && c.ownBindMin == null && !(d.offAt && !d.off) && !d.work?.start && !d.work?.end) continue;  // 本人が「仕事だった」とした日・始業か終業を入れた日は数える
+    for (const o of [out, months[Number(d.date.slice(5, 7)) - 1]]) { o.days++; o.km += c.driveKm; o.driveMin += c.driveMin || 0; o.bindMin += c.ownBindMin || 0; o.jobs += jobs.length; o.maybe += guess.size; }
+    if (c.ownBindMin == null) out.unknown++;
+    // 1 日でいちばん走った日。平均 110km/h より速い日は、車でない移動が混ざっているので選ばない
+    if (c.driveKm > (out.best?.km || 0) && c.driveKm / (driveMs(drives(d.events)) / 36e5) <= 110) out.best = { date: d.date, km: c.driveKm };
+    const ev = new Map((d.events || []).map(e => [e.key, e])); for (const x of jobs) { const e = (x.visitKey && ev.get(x.visitKey)) || x.prev || null; visit(d.date, e?.placeId || x.pid || '', (e ? of.place && of.place(e) : names[x.pid]?.n) || '', of.co ? of.co(d, x) : x.company || ''); }
+    for (const k of guess.keys()) { const e = ev.get(k); visit(d.date, e.placeId, of.place ? of.place(e) : e.label || names[e.placeId]?.n || ''); }
+  }
+  out.top = [...places.values()].map(p => ({ name: p.name, n: p.at.size, last: [...p.at].sort().pop() })).sort((a, b) => b.n - a.n || b.last.localeCompare(a.last)); return out;
+}
+/** 日本地図のかわりに並べる、県のます目 [横, 縦]（1 から） */
+export const PREF_TILE = { 北海道: [11, 1], 青森県: [11, 2], 秋田県: [10, 3], 岩手県: [11, 3], 山形県: [10, 4], 宮城県: [11, 4], 石川県: [8, 5], 富山県: [9, 5], 新潟県: [10, 5], 福島県: [11, 5], 福井県: [8, 6], 岐阜県: [9, 6], 長野県: [10, 6], 群馬県: [11, 6], 栃木県: [12, 6],
+  島根県: [4, 7], 鳥取県: [5, 7], 兵庫県: [6, 7], 京都府: [7, 7], 滋賀県: [8, 7], 愛知県: [9, 7], 山梨県: [10, 7], 埼玉県: [11, 7], 茨城県: [12, 7], 山口県: [3, 8], 広島県: [4, 8], 岡山県: [5, 8], 大阪府: [7, 8], 奈良県: [8, 8], 静岡県: [10, 8], 東京都: [11, 8], 千葉県: [12, 8],
+  佐賀県: [1, 9], 福岡県: [2, 9], 大分県: [3, 9], 和歌山県: [7, 9], 三重県: [8, 9], 神奈川県: [11, 9], 長崎県: [1, 10], 熊本県: [2, 10], 宮崎県: [3, 10], 愛媛県: [5, 10], 香川県: [6, 10], 鹿児島県: [2, 11], 高知県: [5, 11], 徳島県: [6, 11], 沖縄県: [1, 12] };

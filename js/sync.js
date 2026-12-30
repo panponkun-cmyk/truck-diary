@@ -7,7 +7,7 @@ import { eventKey } from './timeline.js';
 
 /** 手で直す欄。タイムラインから来る欄（時刻・位置）とは別に扱う */
 export const USER_FIELDS = ['label', 'note', 'parked', 'parkedAt', 'hidden'];
-const LINK_FIELDS = ['visitKey', 'auto', 'arrive', 'geo', 'pid', 'linkV'];
+const LINK_FIELDS = ['visitKey', 'auto', 'arrive', 'geo', 'pid', 'prev', 'linkV'];  // prev: 前の日の訪問 { date, key, start, end, lat, lng, placeId }
 const later = (a, b) => ((a || '') > (b || '') ? a : b) || '';
 
 /** 同じ日の中に、手で入れた中身があるか */
@@ -95,6 +95,7 @@ export function mergeDay(cur, inc, opt = {}) {
         // 手で直していない積み降ろしは、結び付け方の新しいほうに合わせる（住所の位置で選び直した分を、もう片方の端末にも渡す）
         const v = x.linkV || 0;
         if (!o.editedAt && v !== linkV) { const from = v > linkV ? x : oldLink; for (const f of LINK_FIELDS) if (from[f] === undefined) delete o[f]; else o[f] = from[f]; }
+        else if (!o.editedAt && !o.visitKey && !o.prev && (x.prev || prev.prev)) o.prev = x.prev || prev.prev;  // 前の版は prev を知らないので、落としていたら戻す
         continue;
       }
       if (opt.keepUnko && String(x.src || '').startsWith('unko:') && !x.manualDate && !(x.editedAt && del[x.id] === MERGED)) continue;

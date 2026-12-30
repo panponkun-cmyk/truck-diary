@@ -26,6 +26,7 @@
   <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z"/></symbol>
   <symbol id="i-near" viewBox="0 0 24 24"><path d="M12 21s7-6.5 7-12a7 7 0 0 0-14 0c0 5.500 7 12 7 12z"/><circle cx="12" cy="9" r="2.500"/></symbol>
+  <symbol id="i-find" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></symbol>
   <symbol id="i-l" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
   <symbol id="i-r" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
 </defs></svg>
@@ -67,6 +68,7 @@
       <button id="nearBtnDiary"><svg class="ic" aria-hidden="true"><use href="#i-near"/></svg>停める場所</button>
     </div>
     <label id="slipBtn" class="filebtn wide" hidden><svg class="ic" aria-hidden="true"><use href="#i-cam"/></svg>指示書のスクショを送る<input type="file" id="slipFiles" name="slips" multiple accept="image/png,image/jpeg,image/webp" class="vh"></label>
+    <button type="button" class="findbar" data-act="findPlace"><svg class="ic" aria-hidden="true"><use href="#i-find"/></svg>行った場所と日付をさがす</button>
     <button id="coBtn" class="sub wide">荷主・納品先の記録をさがす</button>
 
     <div class="cols">
@@ -94,6 +96,7 @@
 
   <!-- カレンダー -->
   <section id="tab-calendar" class="tab">
+    <button type="button" class="findbar" data-act="findPlace"><svg class="ic" aria-hidden="true"><use href="#i-find"/></svg>行った場所と日付をさがす</button>
     <div class="daynav">
       <button id="prevMonth" class="icon" aria-label="前の月"><svg class="ic" aria-hidden="true"><use href="#i-l"/></svg></button>
       <label class="daytitle"><b id="monthTitle"></b><small>さわると月を選べます</small><input type="month" id="monthPick" name="month" aria-label="月を選ぶ"></label>

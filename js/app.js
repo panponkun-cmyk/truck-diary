@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { parseTimeline, applyLog, dropStale, parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine, isVehicle } from './timeline.js';
 import { createZip, createZipDeflate, readZip, crc32 } from './zip.js';
 import * as drive from './drive.js';
-import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, farLink, stayPlaces, stayAnswer, mixStays, OWN_KIND, aheadSpots, companies, coKey, stayStats, nextStops, stopPos, nearTo, osmInfo, RULES, REGIONS, regionOf } from './rules.js';
+import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, farLink, stayPlaces, stayAnswer, mixStays, OWN_KIND, aheadSpots, companies, coKey, stayStats, areaOf, areaNear, visitIndex, findVisits, visitPrefs, nextStops, stopPos, nearTo, osmInfo, RULES, REGIONS, regionOf } from './rules.js';
 import { makeXlsx } from './xlsx.js';
 import { bumpMemo, foldStops, fillStop, hasContent, mergeDel, mergePlaces, mergeStays, fileAlive, stampOld, toWire, fromWire, USER_FIELDS } from './sync.js';
 
@@ -306,9 +306,46 @@ async function coCard(name) {
     <div class="row end"><button value="cancel" class="sub">閉じる</button></div>`);
 }
 const dateFull = d => `${d.slice(0, 4)}年${dateJa(d)}`;
+// ---- 行った場所をさがす（県・市・場所の名前・会社・荷物・年月）。端末の中だけでさがす ----
+async function findIndex() {
+  const sig = [revNow(), S.places.length, Object.keys(S.names).length, S.spots.length].join('|'); if (S.find?.sig === sig) return S.find.idx;
+  const days = await db.allDays(), pts = [], memo = new Map(), nears = new Map();
+  for (const s of S.spots) if (s.lat != null) { const a = areaOf((s.addr || '').startsWith(s.pref || '-') ? s.addr : (s.pref || '') + (s.addr || '')); if (a?.city) pts.push({ lat: s.lat, lng: s.lng, area: a }); }
+  const got = new Set(); for (const d of days) for (const e of d.events || []) if (e.type === 'visit' && e.placeId && e.lat != null && !got.has(e.placeId)) { got.add(e.placeId); const a = areaOf(S.names[e.placeId]?.a); if (a?.city) pts.push({ lat: e.lat, lng: e.lng, area: a }); }
+  const info = e => {
+    const mk = e.placeId && !e.label && !e.stopName ? [e.placeId, e.semanticType, e.spotId].join('|') : ''; if (mk && memo.has(mk)) return memo.get(mk);
+    const s = e.spotId && S.spotsById.get(e.spotId), addr = S.names[e.placeId]?.a || e.address || ''; let area = areaOf(addr), near = false;
+    if (!area && e.lat != null) { const k = e.lat.toFixed(3) + ',' + e.lng.toFixed(3); if (!nears.has(k)) nears.set(k, areaNear(e, pts)); area = nears.get(k); near = !!area; }
+    const r = { name: visitLabel(e), addr: near ? `${area.pref}${area.city} 付近` : addr, area, near, extra: s ? s.name : '' }; if (mk) memo.set(mk, r); return r;
+  };
+  const idx = visitIndex(days, info); S.find = { sig, idx }; return idx;
+}
+async function findPlace() {
+  const form = dialog(`<div class="find"><h3>行った場所をさがす</h3><input type="search" name="q" autocomplete="off" enterkeyhint="search" aria-label="県・市・場所の名前・会社でさがす" placeholder="県・市・場所の名前・会社" value="${esc(S.findQ || '')}">
+    <div id="findHits" aria-live="polite"><p class="hint">準備しています…</p></div></div><div class="row end"><button type="button" class="sub" data-act="findClose">閉じる</button></div>`, () => { document.activeElement?.blur(); return false; });
+  const q = form.elements.q, box = $('#findHits'); let lim = 30, idx; await new Promise(r => setTimeout(r, 30));  // 先に画面を出してから数える
+  try { idx = await findIndex(); } catch (e) { box.innerHTML = `<p>記録を読めませんでした: ${esc(e.message)}</p>`; return; }
+  const time = r => r.start ? `${hm(r.start, r.date)}${r.end ? `〜${hm(r.end, r.date)}` : ''}` : r.time || '', work = r => r.work.map(w => `${w.kind === '積地' ? '積み' : w.kind === '降地' ? '降ろし' : ''} ${w.company}`.trim()).filter(Boolean).join('、');
+  const row = r => `<button type="button" data-act="goDay" data-d="${esc(r.date)}"><span>${esc(dateFull(r.date))}<span class="hint">　${esc(time(r))}${work(r) ? `　${esc(work(r))}` : ''}</span></span></button>`;
+  const draw = () => {
+    if (!form.contains(box)) return; S.findQ = q.value; const f = findVisits(idx, q.value, Number(today().slice(0, 4)));
+    if (!f) { const l = visitPrefs(idx); box.innerHTML = `<p class="hint">例: 「福山」「広島 倉庫」「大阪 2024年」「去年 名古屋」。空白で区切ると、両方にあてはまるものだけ出ます。</p>${l.length ? `<h4>行った県からえらぶ</h4><div class="prefs">${l.map(p => `<button type="button" class="sub" data-pref="${esc(p.pref)}">${esc(p.pref)}<span class="hint">${p.days}日</span></button>`).join('')}</div>` : ''}`; return; }
+    if (!f.places.length) { box.innerHTML = '<p>見つかりませんでした。</p><p class="hint">短い言葉（市の名前だけ、店の名前の一部だけなど）にすると見つかることがあります。通っただけで寄っていない所は出ません。</p>'; return; }
+    box.innerHTML = `${f.days ? `<div class="ans"><span class="hint">最後に行ったのは</span><br><b>${esc(dateFull(f.last))}</b><br><span class="hint">${f.days > 1 ? `全部で ${f.days} 日・${f.places.filter(p => !p.home).length} か所、はじめは ${esc(dateFull(f.first))}` : 'この 1 日だけです'}</span></div>` : ''}
+      ${f.places.slice(0, lim).map((p, i) => `<details${i === 0 && f.places.length === 1 ? ' open' : ''}><summary><span class="pl"><b>${esc(p.name)}</b><br>${esc(dateFull(p.last))}${p.days > 1 ? `<span class="hint">　ほか ${p.days - 1} 日</span>` : ''}${p.addr && p.addr !== p.name ? `<br><span class="hint">${esc(p.addr)}</span>` : ''}</span></summary><div class="menu" data-i="${i}"></div></details>`).join('')}
+      ${f.places.length > lim ? `<div class="row"><button type="button" class="sub" data-more="1">もっと見る（あと ${f.places.length - lim} か所）</button></div>` : ''}`;
+    // 日付の一覧は、開いたときに作る（自宅のように何千日もある所があるため）
+    for (const d of box.querySelectorAll('details')) { const fill = n => { const m = d.querySelector('.menu'), l = f.places[m.dataset.i].rows; m.innerHTML = l.slice(0, n).map(row).join('') + (l.length > n ? `<button type="button" data-days="${n + 100}">もっと前の日も見る（あと ${l.length - n} 回）</button>` : ''); };
+      d.addEventListener('toggle', () => { if (d.open && !d.querySelector('.menu').children.length) fill(30); }); d.addEventListener('click', e => { const b = e.target.closest('[data-days]'); if (b) fill(Number(b.dataset.days)); }); if (d.open) fill(30); }
+  };
+  let t; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { lim = 30; draw(); }, 150); });
+  box.addEventListener('click', e => { const b = e.target.closest('[data-pref],[data-more]'); if (!b) return; if (b.dataset.pref) { q.value = b.dataset.pref; lim = 30; draw(); $('#dlg').scrollTop = 0; } else { lim += 60; draw(); } });
+  draw(); if (q.value) q.select();
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-act=findClose]')) $('#dlg').close(); });
 async function coSearch() {
   const all = companies(await db.allDays());
-  const form = dialog(`<h3>荷主・納品先</h3>${all.length ? '<input type="search" name="q" autocomplete="off" aria-label="会社の名前・住所でさがす" placeholder="会社の名前・住所でさがす…">' : '<p>積み降ろしの記録がまだありません。</p>'}<div class="menu" id="coHits"></div><div class="row end"><button value="cancel" class="sub">閉じる</button></div>`);
+  const form = dialog(`<h3>荷主・納品先</h3>${all.length ? '<input type="search" name="q" autocomplete="off" aria-label="会社の名前・住所でさがす" placeholder="会社の名前・住所でさがす…">' : '<p>積み降ろしの記録がまだありません。</p>'}<div class="menu" id="coHits"></div><div class="row end"><button type="button" class="sub" data-act="findClose">閉じる</button></div>`, () => { document.activeElement?.blur(); return false; });
   const draw = q => { const k = coKey(q), l = all.filter(c => !k || c.key.includes(k) || c.addrs.some(a => coKey(a).includes(k)));
     $('#coHits').innerHTML = l.slice(0, 40).map(c => `<button type="button" data-act="coCard" data-n="${esc(c.name)}"><span>${esc(c.name)}<br><span class="hint">${c.count} 回、最後 ${esc(c.last.replaceAll('-', '/'))}${c.waitN ? `、待ち平均 ${durJa(c.waitAvg)}` : ''}</span></span></button>`).join('') || (all.length ? '<p class="hint">見つかりませんでした。</p>' : ''); };
   draw(''); form.elements.q?.addEventListener('input', e => draw(e.target.value));
@@ -317,6 +354,7 @@ $('#coBtn').addEventListener('click', coSearch);
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'), act = b && b.dataset.act;
   if (act === 'coCard') coCard(b.dataset.n);
+  else if (act === 'findPlace') findPlace();
   else if (act === 'coNote') { const n = b.dataset.n, p = S.places.find(x => coKey(x.name) === coKey(n)); placeDialog(p || { id: uid(), name: n, kind: '荷主', lat: null, lng: null, radius: 150, note: '', src: '荷主・納品先から' }, !p); }
 });
 function nearSpots(pos, n = 10) {

@@ -310,6 +310,59 @@ export function stayStats(days) {
   return out;
 }
 
+// ---------- 行った場所をさがす ----------
+/** さがすときの形にそろえる（全角半角・ひらがなとカタカナ・空白や「株式会社」のちがいを無くす）。「京都」で「東京都」が出ないよう、東京都だけ印に替える */
+export const findKey = s => coKey(s).replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60)).replace(/ヶ/g, 'ケ').replace(/東京都/g, '東京\u0001');
+const AREA_RE = /(北海道|東京都|京都府|大阪府|(?:神奈川|和歌山|鹿児島|[^\s\d]{2})県)\s*(東村山市|武蔵村山市|(?:[^\s\d市区]{1,6}?郡)?[^\s\d]{1,7}?[市区町村]市?)?/;
+/** 住所 → { pref, city } */
+export function areaOf(addr) { const m = AREA_RE.exec(String(addr || '')); return m ? { pref: m[1], city: m[2] || '' } : null; }
+/** 住所の分からない場所の県と市を、いちばん近い住所つきの点から当てる（20km より遠ければ分からない）。pts: [{ lat, lng, area }] */
+export function areaNear(pos, pts) {
+  const c = Math.cos(pos.lat * Math.PI / 180); let b = null, bd = (20 / 111.2) ** 2;
+  for (const p of pts) { const y = p.lat - pos.lat, x = (p.lng - pos.lng) * c, d = y * y + x * x; if (d < bd) { bd = d; b = p; } }
+  return b && b.area;
+}
+/** さがす元の表。1 行 = 1 回の訪問、または訪問と結び付いていない積み降ろし。info(e) → { name, addr, area, near, extra } */
+export function visitIndex(days, info) {
+  const out = [], seen = new Set();
+  for (const d of days) {
+    const by = new Map(); for (const x of d.stops || []) if (x.visitKey) by.set(x.visitKey, [...(by.get(x.visitKey) || []), x]);
+    const used = new Set(), txt = x => [x.company, x.address, x.cargo, x.note];
+    for (const e of d.events || []) {
+      if (e.type !== 'visit' || e.hidden) continue; const l = by.get(e.key) || []; l.forEach(x => used.add(x)); if (seen.has(e.key)) continue; seen.add(e.key);
+      const i = info(e), work = l.map(x => ({ kind: x.kind, company: x.company || '' }));
+      out.push({ date: d.date, start: e.start, end: e.end, g: e.placeId && !e.label ? 'p:' + e.placeId : 'n:' + i.name, name: i.name, addr: i.addr || '', near: !!i.near, pref: i.area?.pref || '', home: /HOME$/.test(e.semanticType || ''), work,
+        key: [i.name, i.addr, i.near && i.area ? i.area.pref + i.area.city : '', i.extra, ...l.flatMap(txt)].map(findKey).join('\n') });
+    }
+    for (const x of d.stops || []) if (!used.has(x) && (x.company || x.address)) out.push({ date: d.date, start: x.arrive || '', end: '', time: x.time || '', g: 'c:' + findKey(x.company || x.address), name: x.company || x.address, addr: x.company ? x.address || '' : '', near: false, pref: areaOf(x.address)?.pref || '', home: false, plan: true, work: [{ kind: x.kind, company: '' }], key: txt(x).map(findKey).join('\n') });
+  }
+  return out;
+}
+/** 「2024年」「2024年5月」「5月」「5月8日」「去年」などを、日付の条件にする。日付でなければ null */
+export function dateWord(w, year) {
+  const s = String(w).normalize('NFKC'), y = { 今年: 0, 去年: 1, 昨年: 1, おととし: 2, 一昨年: 2 }[s]; if (y != null) return new RegExp(`^${year - y}-`);
+  let m = /^((?:19|20)\d\d)(?:年|[\/-](?=\d)|$)(?:(\d{1,2})(?:月|[\/-](?=\d)|$)(?:(\d{1,2})日?)?)?$/.exec(s) || (/^\d{1,2}月(?:\d{1,2}日?)?$/.test(s) ? [s, '', ...s.match(/\d+/g)] : null); if (!m) return null;
+  const p = n => n ? String(n).padStart(2, '0') : '\\d\\d'; return new RegExp(`^${m[1] || '\\d{4}'}-${p(m[2])}-${p(m[3])}$`);
+}
+/** 言葉（空白で区切ると全部にあてはまるもの）でさがし、場所ごとにまとめる。新しく行った順、自宅は最後。何も入っていなければ null */
+export function findVisits(index, q, year) {
+  const words = [], dates = []; for (const w of String(q || '').split(/[\s　]+/).filter(Boolean)) { const d = dateWord(w, year); if (d) dates.push(d); else if (findKey(w)) words.push(findKey(w)); }
+  if (!words.length && !dates.length) return null;
+  const m = new Map(), all = new Set();
+  for (const r of index) {
+    if (!dates.every(d => d.test(r.date)) || !words.every(w => r.key.includes(w))) continue;
+    if (!m.has(r.g)) m.set(r.g, { name: r.name, addr: r.addr, near: r.near, pref: r.pref, home: r.home, rows: [] }); m.get(r.g).rows.push(r); if (!r.home) all.add(r.date);
+  }
+  const places = [...m.values()]; for (const p of places) { p.rows.sort((a, b) => b.date.localeCompare(a.date) || String(b.start).localeCompare(String(a.start))); p.days = new Set(p.rows.map(r => r.date)).size; p.last = p.rows[0].date; }
+  places.sort((a, b) => a.home - b.home || b.last.localeCompare(a.last)); const l = [...all].sort();
+  return { places, days: l.length, first: l[0] || '', last: l[l.length - 1] || '' };
+}
+/** 行った県と日数（北から順） */
+export function visitPrefs(index) {
+  const m = new Map(); for (const r of index) if (r.pref && !r.home) { if (!m.has(r.pref)) m.set(r.pref, new Set()); m.get(r.pref).add(r.date); }
+  return Object.values(REGION_PREFS).flat().filter(p => m.has(p)).map(p => ({ pref: p, days: m.get(p).size }));
+}
+
 // ---------- 次の仕事 ----------
 /** これからの積み・降ろしを早い順に。date: 今日、now: 今（ミリ秒）、done: 「済んだ」を押した id。済んだもの・時刻を3時間すぎたものは出さない */
 export function nextStops(days, date, now, done = {}) {

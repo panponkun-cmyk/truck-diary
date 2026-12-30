@@ -1,6 +1,6 @@
 // オフラインでも開けるようにするための Service Worker。
 // 画面の部品は先に保存、スポットのデータはネット優先（つながらなければ保存分）、地図のタイルは見た分だけ保存。
-const VER = 'v30';
+const VER = 'v31';
 const SHELL = `shell-${VER}`, TILES = 'tiles', MAX_TILES = 3000;
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'js/app.js', 'js/db.js', 'js/timeline.js', 'js/zip.js', 'js/rules.js', 'js/xlsx.js', 'js/drive.js', 'js/sync.js'];
@@ -30,8 +30,20 @@ async function trimTiles() {
 }
 
 self.addEventListener('fetch', e => {
-  const req = e.request; if (req.method !== 'GET') return;
-  const url = new URL(req.url);
+  const req = e.request, url = new URL(req.url);
+  if (req.method === 'POST' && url.origin === location.origin && url.pathname.endsWith('/share')) {  // スマホの「共有」から届いた画像。画面が開いたら受け取る
+    e.respondWith((async () => {
+      let ok = 1;
+      try {
+        const c = await caches.open('share-in'); let i = 0;
+        for (const f of (await req.formData()).getAll('images')) if (f && f.size) await c.put(new Request(`shared/${Date.now()}-${i++}`), new Response(f, { headers: { 'Content-Type': f.type || 'image/png', 'X-Name': encodeURIComponent(f.name || '') } }));
+        if (!i) ok = 0;
+      } catch { ok = 0; }
+      return Response.redirect(new URL('index.html?shared=' + ok, self.registration.scope).href, 303);
+    })());
+    return;
+  }
+  if (req.method !== 'GET') return;
   if (url.origin === location.origin && url.pathname.includes('/local/')) return;  // PC の手元データは保存しない
   if (url.hostname === 'tile.openstreetmap.org') {
     e.respondWith((async () => {

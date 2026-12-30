@@ -45,6 +45,8 @@
 <main>
   <!-- 日報 -->
   <section id="tab-diary" class="tab active">
+    <div id="nextBox" class="nextjob" hidden></div>
+    <div id="slipBox" class="slips" aria-live="polite" hidden></div>
     <div class="hero">
     <div class="daynav">
       <button id="prevDay" class="icon" aria-label="前の日"><svg class="ic" aria-hidden="true"><use href="#i-l"/></svg></button>
@@ -64,6 +66,7 @@
       <button id="goMemo"><svg class="ic" aria-hidden="true"><use href="#i-pen"/></svg>メモ</button>
       <button id="nearBtnDiary"><svg class="ic" aria-hidden="true"><use href="#i-near"/></svg>停める場所</button>
     </div>
+    <label id="slipBtn" class="filebtn wide" hidden><svg class="ic" aria-hidden="true"><use href="#i-cam"/></svg>指示書のスクショを送る<input type="file" id="slipFiles" name="slips" multiple accept="image/png,image/jpeg,image/webp" class="vh"></label>
     <button id="coBtn" class="sub wide">荷主・納品先の記録をさがす</button>
 
     <div class="cols">
@@ -144,6 +147,7 @@
     <details class="fold"><summary id="placeSum">一覧を見る</summary><div id="placeList" class="spotlist"></div></details>
 
     <h2>荷主ごとの待ち時間</h2>
+    <p class="hint">着いてから出るまでの時間を、行った記録から自動で出します。</p>
     <details class="fold" id="waitBox"><summary>一覧を見る</summary><div id="waitTable" class="result"></div></details>
 
     <h2>バックアップ</h2>

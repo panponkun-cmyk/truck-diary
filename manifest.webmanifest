@@ -8,6 +8,10 @@
   "background_color": "#f4f6f9",
   "theme_color": "#1f4e79",
   "lang": "ja",
+  "share_target": {
+    "action": "./share", "method": "POST", "enctype": "multipart/form-data",
+    "params": { "title": "title", "text": "text", "files": [{ "name": "images", "accept": ["image/png", "image/jpeg", "image/webp"] }] }
+  },
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },

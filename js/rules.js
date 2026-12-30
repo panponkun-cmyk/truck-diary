@@ -282,6 +282,62 @@ export function aheadSpots(spots, pos, o) {
 // ---------- 荷主・納品先 ----------
 /** 会社の名前のゆれ（㈱・株式会社・半角かな・空白・様）をそろえる */
 export const coKey = n => String(n || '').normalize('NFKC').replace(/株式会社|有限会社|合同会社|\([株有合]\)|[\s　・,、.。\-ー―]|様$/g, '').toLowerCase();
+/**
+ * 荷主・納品先ごとの「いた時間」。着いてから出るまで（待ちと作業を合わせた時間）で、手の入力は要らない。
+ * 指示書が結び付いた訪問に加えて、同じ場所（Google の場所 ID が同じ）に寄ったほかの日も数える。
+ * 10分より短い立ち寄りと、泊まり（6時間以上）は入れない。戻り値 Map(会社 → { name, n, usual（まん中の値）, max, over2h, last })
+ */
+export function stayStats(days) {
+  const m = new Map(), byPid = new Map(), all = [];
+  for (const d of days) {
+    const ev = new Map((d.events || []).map(e => [e.key, e]));
+    for (const e of d.events || []) if (e.type === 'visit' && e.end && !e.hidden && !(e.hierarchy > 0) && e.placeId && !/HOME/.test(e.semanticType || '')) all.push([d.date, e]);
+    for (const x of d.stops || []) {
+      const key = coKey(x.company); if (!key) continue;
+      if (!m.has(key)) m.set(key, { name: x.company.trim(), got: new Map(), last: '' });
+      const c = m.get(key), v = x.visitKey && ev.get(x.visitKey); if (d.date > c.last) c.last = d.date;
+      if (!v || !v.end) continue; c.got.set(v.key, [d.date, v]);
+      // 場所が確かなとき（番地や町まで合っている・手で結び付けた）だけ、同じ場所のほかの日も数える
+      if (v.placeId && !/HOME/.test(v.semanticType || '') && (!x.auto || (Array.isArray(x.geo) && x.geo[2] <= 3))) { if (!byPid.has(v.placeId)) byPid.set(v.placeId, new Set()); byPid.get(v.placeId).add(key); }
+    }
+  }
+  for (const [date, e] of all) for (const k of byPid.get(e.placeId) || []) m.get(k).got.set(e.key, [date, e]);
+  const out = new Map();
+  for (const [key, c] of m) {
+    const l = [...c.got.values()].map(([date, v]) => [Math.round((ms(v.end) - ms(v.start)) / 60000), date]).filter(x => x[0] >= 10 && x[0] < 360).sort((a, b) => a[0] - b[0]), n = l.length;
+    out.set(key, { name: c.name, n, usual: n ? Math.round((l[(n - 1) >> 1][0] + l[n >> 1][0]) / 2) : null, max: n ? l[n - 1][0] : null, over2h: l.filter(x => x[0] >= 120).length, last: l.reduce((a, x) => x[1] > a ? x[1] : a, c.last) });
+  }
+  return out;
+}
+
+// ---------- 次の仕事 ----------
+/** これからの積み・降ろしを早い順に。date: 今日、now: 今（ミリ秒）、done: 「済んだ」を押した id。済んだもの・時刻を3時間すぎたものは出さない */
+export function nextStops(days, date, now, done = {}) {
+  const out = [];
+  for (const d of days) {
+    if (d.date < date) continue;
+    const ev = new Map((d.events || []).map(e => [e.key, e])), load = new Set((d.stops || []).filter(x => x.kind === '積地').map(x => x.src));
+    for (const x of d.stops || []) {
+      if (!['積地', '降地'].includes(x.kind) || done[x.id] || x.workEnd) continue;
+      const v = x.visitKey && ev.get(x.visitKey), t = x.time ? x.time.padStart(5, '0') : ''; if (v && v.end && ms(v.end) <= now) continue;
+      if (d.date === date && t && now > ms(`${date}T${t}:00`) + 3 * 3600e3) continue;
+      // 時刻の無いものは、降ろしは朝・積みは昼すぎとみなして並べる（同じ紙の、その日のうちの降ろしは最後）
+      out.push({ date: d.date, stop: x, sort: d.date + (t || (x.kind === '積地' ? '13:00' : load.has(x.src) && x.src ? '23:00' : '08:00')) });
+    }
+  }
+  return out.sort((a, b) => a.sort.localeCompare(b.sort)).map(({ date, stop }) => ({ date, stop }));
+}
+/** 積み・降ろしの場所。rough: 市の中心しか分からない */
+export function stopPos(x, places, pos = null) {
+  const g = Array.isArray(x.geo) ? { lat: x.geo[0], lng: x.geo[1] } : null; if (g && x.geo[2] <= 3) return g;
+  const k = coKey(x.company), p = k && (places || []).find(p => p.lat != null && coKey(p.name) === k); if (p) return { lat: p.lat, lng: p.lng };
+  return pos ? { lat: pos.lat, lng: pos.lng } : g ? { ...g, rough: true } : null;
+}
+/** ある場所の近くの停める場所。[{ s, km }]（近い順） */
+export function nearTo(spots, pos, maxKm = 30) {
+  return spots.filter(s => s.lat != null).map(s => ({ s, km: haversine(pos, s) / 1000 })).filter(x => x.km <= maxKm).sort((a, b) => a.km - b.km);
+}
+
 /** 荷主・納品先ごとに、これまでの記録をまとめる。戻り値は最後に行った日の新しい順 */
 export function companies(days) {
   const m = new Map(), add = (set, v) => { v = String(v || '').trim(); if (v) set.set(v, (set.get(v) || 0) + 1); };

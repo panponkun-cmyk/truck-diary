@@ -72,6 +72,22 @@ export async function download(file, token) {
   return new File([await r.blob()], file.name, { type: 'application/zip' });
 }
 
+const DIR = 'application/vnd.google-apps.folder';
+async function findDir(name, parent, token) {
+  const q = `name = '${name}'${parent ? ` and '${parent}' in parents` : ''} and mimeType = '${DIR}' and trashed = false`;
+  const j = await (await api('https://www.googleapis.com/drive/v3/files?' + new URLSearchParams({ q, fields: 'files(id)', pageSize: '1' }), token)).json();
+  return j.files && j.files[0] ? j.files[0].id : '';
+}
+/** 指示書の画像を、ドライブの truck-diary/指示書 フォルダに置く（PC が見つけて読み取る） */
+export async function uploadSlip(blob, name, token) {
+  const top = await findDir('truck-diary', '', token); if (!top) throw new Error('Google ドライブに truck-diary フォルダがありません。PC でトラック日報を開いてから、もう一度送ってください');
+  let dir = await findDir('指示書', top, token);
+  if (!dir) dir = (await (await api('https://www.googleapis.com/drive/v3/files?fields=id', token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '指示書', mimeType: DIR, parents: [top] }) })).json()).id;
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify({ name, mimeType: blob.type, parents: [dir] })], { type: 'application/json' })); form.append('file', blob);
+  return (await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', token, { method: 'POST', body: form })).json();
+}
+
 /** スマホで変えた分を、ドライブの truck-diary フォルダ（無ければドライブの一番上）に 1 つのファイルとして置く（前のは上書き） */
 export async function upload(blob, token, prevId) {
   const meta = { name: UP_NAME, mimeType: 'application/zip' };

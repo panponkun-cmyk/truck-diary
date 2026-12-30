@@ -296,7 +296,7 @@ async function coCard(name) {
   S.coUrls?.forEach(u => URL.revokeObjectURL(u)); S.coUrls = pics.map(f => URL.createObjectURL(f.blob));
   const notes = [...new Set(c.list.map(x => noteText(x).replace(/(^|[;；]\s*)(自動読み取り|[積降]地\s*[①-⑳\d]*)(?=$|[;；])/g, '').replace(/^[;；\s]+/, '')).filter(Boolean))].slice(0, 5), row = (k, v) => v ? `<dt>${k}</dt><dd>${v}</dd>` : '';
   dialog(`<h3>${esc(c.name)}</h3>
-    <div class="acts">${c.tels.slice(0, 3).map(t => `<a class="btn" href="tel:${esc(t.replace(/[^\d+]/g, ''))}">電話 ${esc(t)}</a>`).join('')}${pos ? `<a class="btn sub" href="${esc(navUrl(pos))}" target="_blank" rel="noopener">ナビ</a>` : ''}</div>
+    <div class="acts">${c.tels.slice(0, 3).map(t => `<a class="btn" href="tel:${esc(t.replace(/[^\d+]/g, ''))}">電話 ${esc(t)}</a>`).join('')}${pos ? `<a class="btn sub" href="${esc(navUrl(pos))}" target="_blank" rel="noopener">ナビ</a>` : ''}${c.pid ? `<a class="btn sub" href="${esc(gmapsPlace(c.name, c.pid))}" target="_blank" rel="noopener">Google マップ${c.tels.length ? '' : '（電話・営業時間）'}</a>` : ''}</div>
     <dl class="kv">${row('最後に行った日', esc(dateFull(c.last)))}${row('行った回数', `${c.count} 回`)}
       ${row('待ち時間', c.waitN ? `平均 ${durJa(c.waitAvg)}、最大 ${durJa(c.waitMax)}（${c.waitN} 回分）` : '')}${row('いた時間', st?.n ? `いつもは ${durJa(st.usual)}、最長 ${durJa(st.max)}（${st.n} 回分）` : '')}
       ${row('住所', c.addrs.slice(0, 2).map(esc).join('<br>'))}${row('担当', c.people.slice(0, 3).map(esc).join('、'))}${row('荷物', c.cargo.slice(0, 4).map(esc).join('、'))}</dl>
@@ -1275,14 +1275,17 @@ $('#unkoFile').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (f) await importUnko(f);
 });
 // ---------- 運行記録の日付 ----------
-const LINKV = 2;  // 結び付け方の版（2: 住所の位置で選ぶ）
+const LINKV = 3;  // 結び付け方の版（2: 住所の位置で選ぶ、3: Google で探した行き先も使う）
+const PID_RE = /^[A-Za-z0-9_-]{10,300}$/;
+/** Google マップの、その会社のページ（電話・営業時間・入口の写真が出る） */
+const gmapsPlace = (name, pid) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name)}&query_place_id=${encodeURIComponent(pid)}`;
 const UNDATED = '0000-00-00';  // 日付未確定の画像を置く日
 const unkoFileId = (img, d) => ('u' + img + d.replace(/-/g, '')).slice(0, 40);
 const geoOf = g => Array.isArray(g) && g.length === 3 && numOrNull(g[0], -90, 90) != null && numOrNull(g[1], -180, 180) != null && numOrNull(g[2], 0, 100) != null ? g.map(Number) : null;
 function unkoStop(st, date) {
   return { id: st.id, date, kind: ['積地', '降地'].includes(st.kind) ? st.kind : 'その他', company: String(st.company || ''), address: String(st.address || ''),
     contact: String(st.contact || ''), tel: String(st.tel || ''), cargo: String(st.cargo || ''), time: /^\d{1,2}:\d{2}$/.test(st.time || '') ? st.time : '',
-    timeNote: String(st.time_note ?? st.timeNote ?? ''), note: String(st.note || ''), src: 'unko:' + String(st.img || ''), linkV: LINKV, ...(geoOf(st.geo) ? { geo: geoOf(st.geo) } : {}),
+    timeNote: String(st.time_note ?? st.timeNote ?? ''), note: String(st.note || ''), src: 'unko:' + String(st.img || ''), linkV: LINKV, ...(geoOf(st.geo) ? { geo: geoOf(st.geo) } : {}), ...(PID_RE.test(st.pid || '') ? { pid: st.pid } : {}),
     ...(Array.isArray(st.more) && st.more.length ? { more: st.more.filter(i => ID_RE.test(i)) } : {}),
     ...(/^\d{4}-\d{2}-\d{2}$/.test(st.arrive_date || st.arriveDate || '') && (st.arrive_date || st.arriveDate) < date ? { arriveDate: st.arrive_date || st.arriveDate } : {}) };
 }
@@ -1361,13 +1364,14 @@ document.addEventListener('click', e => {
  * ・指示書が先に入り、タイムラインがあとから入った日も、ここで結び付く
  * 前の版が違う位置で覚えた場所も、合わせて直す。戻り値は新しく結び付いた件数
  */
-async function relinkStops(geo = new Map()) {
+async function relinkStops(geo = new Map(), pid = new Map()) {
   let n = 0; const good = new Map(), addr = new Map(), kept = [];
   for (const day of await db.allDays()) {
     if (!(day.stops || []).length) continue; const before = JSON.stringify([day.stops, day.events.map(e => e.stopId)]);
     const ev = new Map((day.events || []).map(e => [e.key, e])), mine = day.stops.filter(x => String(x.src || '').startsWith('unko:') && !x.editedAt && !x.manualDate), old = new Map(mine.map(x => [x.id, x.visitKey]));
     for (const x of mine) {
       if (geo.has(x.id)) x.geo = geo.get(x.id);
+      if (pid.has(x.id)) x.pid = pid.get(x.id);
       const v = ev.get(x.visitKey);
       if (x.auto && x.visitKey && (x.linkV !== LINKV || farLink(x, v))) { if (v && x.arrive === v.start) x.arrive = null; linkStop(day, x, null, false); }
       x.linkV = LINKV;
@@ -1450,7 +1454,7 @@ async function importUnko(f) {
     for (const day of toPut) { status(`運行記録を反映中… ${day.date}`, 0); await db.putDay(day); nDays++; }
     // 同じ仕事の重なりを 1 件にまとめる（結び付きは、このあと選び直す。画像は全部その日に残る）
     let nFold = 0; if (group.size) for (const d of await db.allDays()) { const n = foldStops(d, group.values()); if (n) { nFold += n; fixStopLinks(d); await db.putDay(d); } }
-    nLinked += await relinkStops(new Map(u.stops.filter(x => x && geoOf(x.geo)).map(x => [x.id, geoOf(x.geo)])));
+    nLinked += await relinkStops(new Map(u.stops.filter(x => x && geoOf(x.geo)).map(x => [x.id, geoOf(x.geo)])), new Map(u.stops.filter(x => x && PID_RE.test(x.pid || '')).map(x => [x.id, x.pid])));
     // 2) 構内図・案内のメモを場所へ
     for (const im of u.images) if (im && typeof im.place_hint === 'string' && im.place_hint.trim() && typeof im.memo === 'string' && im.memo) {
       let p = placeByName.get(im.place_hint);
@@ -1570,7 +1574,7 @@ async function autoLoadLocal() {
     for (const k of keys) {  // タイムラインが先（積み降ろしを訪問に結び付けるため）、スマホで書いた分は最後
       const src = man[k]; if (!src || !src.url) continue;
       const phone = k.startsWith('fromphone'), meta = phone ? 'auto_fp_' + src.name : 'auto_' + k;
-      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d5' : k === 'names' ? '|p3' : k.startsWith('timeline') ? '|t1' : '');  // d5: 同じ仕事の重なりをまとめる版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
+      const sig = `${src.name}|${src.size}|${src.mtime}` + (k === 'unko' ? '|d6' : k === 'names' ? '|p3' : k.startsWith('timeline') ? '|t1' : '');  // d5: 同じ仕事の重なりをまとめる版、p1: 「〇〇 付近」が入った版、t1: 前のファイルの切れた記録を外す版で取り込み直す
       if (failed.has(sig) || (await db.getMeta(meta)) === sig) continue;
       await busy(phone ? 'スマホの分を受け取り中…' : k === 'zunlog' ? 'スマホの位置記録を読み込み中…' : k === 'unko' ? '運行記録を読み込み中…' : 'タイムラインを読み込み中…');
       const r = await fetch(src.url, { cache: 'no-store' }); if (!r.ok) { failed.add(sig); continue; }
@@ -1636,7 +1640,7 @@ function pcSync(force = false) {
 async function busyOff() { Y.busy = ''; await renderSlips(); await renderSync(); }
 
 // ---- スマホ側 ----
-const PULL_FMT = '|s6';  // 読み込み方を変えた版では、同じファイルでも読み直す
+const PULL_FMT = '|s7';  // 読み込み方を変えた版では、同じファイルでも読み直す
 async function phonePull(token) {
   await busy('PC の分を確認中…');
   const { data, full } = await drive.findLatest(token);
@@ -1718,7 +1722,7 @@ async function renderNext() {
   box.innerHTML = `<h2>次の仕事</h2><div class="when">${esc(day(n.date))} ${esc(x.time || '')} <span class="tag ${esc(x.kind)}">${what(x.kind)}</span></div>
     <div class="who">${esc(x.company || x.address || '行き先の名前なし')}</div>${x.company && x.address ? `<div class="addr">${esc(x.address)}</div>` : ''}
     ${x.arriveDate ? `<div>${esc(day(x.arriveDate))}のうちに着く予定</div>` : ''}${x.cargo ? `<div class="hint">荷物: ${esc(x.cargo)}</div>` : ''}${st?.n ? `<div class="hint">ここは、いつも ${durJa(st.usual)}くらい（最長 ${durJa(st.max)}、${st.n} 回分）</div>` : ''}
-    <div class="acts">${nav ? `<a class="btn" href="${esc(nav)}" target="_blank" rel="noopener">ナビ</a>` : ''}${x.tel ? `<a class="btn sub" href="tel:${esc(x.tel.replace(/[^\d+]/g, ''))}">電話</a>` : ''}
+    <div class="acts">${nav ? `<a class="btn" href="${esc(nav)}" target="_blank" rel="noopener">ナビ</a>` : ''}${x.tel ? `<a class="btn sub" href="tel:${esc(x.tel.replace(/[^\d+]/g, ''))}">電話</a>` : x.pid ? `<a class="btn sub" href="${esc(gmapsPlace(x.company || x.address, x.pid))}" target="_blank" rel="noopener">電話をしらべる</a>` : ''}
       ${x.company ? `<button type="button" class="sub" data-act="coCard" data-n="${esc(x.company)}">前の記録</button>` : ''}<button type="button" class="sub" data-act="nextDone" data-k="${esc(x.id)}">済んだ</button></div>
     ${near.length ? `<h3>近くで大型が停められる所${pos.rough ? '（市の中心から）' : ''}</h3><ul>${near.map(({ s, km }) => `<li><b>${km.toFixed(1)} km</b><span>${esc(s.name)}<br><span class="hint">${esc(s.conf)}・${esc(s.kind)}</span></span><a class="btn mini" href="${esc(navUrl(s))}" target="_blank" rel="noopener">ナビ</a></li>`).join('')}</ul><button type="button" class="sub mini" data-act="nextNear">もっと見る</button>` : ''}
     ${m ? `<p class="then"><span class="hint">そのあと</span> ${esc(day(m.date))} ${esc(m.stop.time || '')} ${what(m.stop.kind)}　${esc(m.stop.company || m.stop.address || '')}</p>` : ''}`;

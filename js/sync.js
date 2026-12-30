@@ -7,7 +7,7 @@ import { eventKey } from './timeline.js';
 
 /** 手で直す欄。タイムラインから来る欄（時刻・位置）とは別に扱う */
 export const USER_FIELDS = ['label', 'note', 'parked', 'parkedAt', 'hidden'];
-const LINK_FIELDS = ['visitKey', 'auto', 'arrive', 'geo', 'linkV'];
+const LINK_FIELDS = ['visitKey', 'auto', 'arrive', 'geo', 'pid', 'linkV'];
 const later = (a, b) => ((a || '') > (b || '') ? a : b) || '';
 
 /** 同じ日の中に、手で入れた中身があるか */

@@ -535,3 +535,91 @@ export function isOff(day, ix, names = {}, today = '') {
 }
 /** 週（日曜から土曜）の始まりの日 */
 export const weekStart = date => { const d = new Date(date + 'T00:00:00Z'); return new Date(d.getTime() - d.getUTCDay() * 864e5).toISOString().slice(0, 10); };
+
+// ---------- 自分がよく停まる所・いつもの時間（v46） ----------
+const REST_PLACE = /サービスエリア|パーキングエリア|道の駅|トラックステーション|(?:^|[^A-Z])[SP]A(?:[^A-Z]|$)/;
+/**
+ * 仕事の日に、30 分以上（丸 1 日まで）いた「停める場所」。休みの日・積み降ろしをした訪問・家・職場は数えない。
+ * 一覧（spots）にある所は、Google の場所 ID が同じか、名前の分からない訪問が近いとき。一覧に無くても、SA・PA・道の駅は数える。
+ * 同じ名前でも 300m より離れていれば別の場所。同じ所での 1 時間以内の続き・重なった記録は 1 回と数える。
+ * 戻り値 [{ id, inList, n, nights（5 時間以上）, last, parked（本人が「大型で停められた」と付けた）, name, addr, lat, lng, pid, pts（まとめた訪問の位置。答えとの照合に使う） }]
+ */
+export function restPlaces(days, spots, ix, names = {}, today = '') {
+  const byId = new Map(spots.map(s => [s.id, s])), byPid = new Map(spots.filter(s => s.place_id).map(s => [s.place_id, s])), byName = new Map(), out = new Map(), own = new Map(), seen = new Set();
+  for (const s of spots) if (REST_PLACE.test(String(s.name).normalize('NFKC'))) { const k = findKey(s.name); byName.set(k, [...(byName.get(k) || []), s]); }
+  // 同じ名前なら、3km 以内でいちばん近いもの（一覧の位置は、おおよそのことがある）。位置の無いものは、その名前が 1 つだけのとき
+  const named = (k, e) => { const l = byName.get(k) || [], near = l.filter(s => s.lat != null).map(s => ({ s, m: haversine(s, e) })).filter(x => x.m < 3000).sort((a, b) => a.m - b.m)[0]; return near ? near.s : l.length === 1 && l[0].lat == null ? l[0] : null; };
+  for (const d of days) {
+    if (isOff(d, ix, names, today)) continue; const job = guessStops(d, ix, names), used = workKeys(d);
+    for (const e of d.events || []) {
+      if (e.type !== 'visit' || !e.end || e.hidden || e.hierarchy > 0 || e.lat == null || seen.has(e.key) || job.has(e.key) || used.has(e.key) || ix.prev.has(d.date + '|' + e.key) || /HOME/.test(e.semanticType || '')) continue;
+      const from = ms(e.start), to = ms(e.end), min = (to - from) / 60000; if (!(min >= 30) || min > 1440) continue; seen.add(e.key);
+      const g = names[e.placeId] || {}, raw = String(e.label || g.n || e.name || ''), n = raw.normalize('NFKC'), known = n && n !== String(g.a || '').normalize('NFKC'), rest = REST_PLACE.test(n), k = findKey(raw); if (g.w || ix.own.some(o => coKey(n).includes(o))) continue;
+      const near = byId.get(e.spotId), s = byPid.get(e.placeId) || (rest && named(k, e)) || (/道の駅/.test(n) && near?.kind === '道の駅' && near) || (!known && near) || null; if (!s && !rest) continue;
+      let o = s ? out.get(s.id) : (own.get(k) || []).find(o => haversine(o, e) < 300);
+      if (!o) { o = { id: s ? s.id : `rest:${k}@${e.lat.toFixed(2)},${e.lng.toFixed(2)}`, inList: !!s, n: 0, nights: 0, last: '', parked: false, name: s ? s.name : raw, addr: s ? s.addr : g.a || '', lat: e.lat, lng: e.lng, pid: e.placeId || '', at: [], pts: [] }; if (!s) own.set(k, [...(own.get(k) || []), o]); while (out.has(o.id)) o.id += '+'; out.set(o.id, o); }
+      if (!s && !o.pts.some(p => p.lat === e.lat && p.lng === e.lng)) o.pts.push({ lat: e.lat, lng: e.lng });
+      if (e.parked) o.parked = true; const same = o.at.find(x => from < x.t + 36e5 && x.s - 36e5 < to);
+      if (same) { same.s = Math.min(same.s, from); same.t = Math.max(same.t, to); } else { o.n++; o.at.push({ s: from, t: to }); } if (d.date > o.last) o.last = d.date;
+    }
+  }
+  return [...out.values()].map(({ at, ...o }) => ({ ...o, nights: at.filter(x => x.t - x.s >= 5 * 36e5).length })).sort((a, b) => b.n - a.n || b.last.localeCompare(a.last));
+}
+/** 積み・降ろしと決まっている訪問の key（「その他」は仕事の区切りにしない） */
+const workKeys = d => new Set((d.stops || []).filter(x => x.kind !== 'その他').map(x => x.visitKey).filter(Boolean));
+/**
+ * 停める場所の一覧に、自分が停まった回数を足す。一覧に無い SA・PA・道の駅は、自分の記録から足す。調べた判定は変えない。
+ * 足した所は「たぶん」（回数だけでは、大型で停めたとは言い切れない）。本人が「大型で停められた」と付けた所だけ「確実」。「違う」と答えた所は足さない（answers は泊まった場所の答え）。
+ */
+export function mixRest(base, rest, answers) {
+  if (!rest || !rest.length) return base; const by = new Map(rest.filter(r => r.inList).map(r => [r.id, r]));
+  const text = r => `${r.n}回停まった（最後 ${r.last.replaceAll('-', '/')}${r.nights ? `、うち泊まり ${r.nights}回` : ''}）`;
+  const own = rest.filter(r => !r.inList && !(r.pts || [r]).some(p => stayAnswer(p, answers)?.a.v === 'no')).map(r => { const area = areaOf(r.addr), pref = area?.pref || '', n = r.name.normalize('NFKC'); return { id: r.id, name: r.name, kind: /道の駅/.test(n) ? '道の駅' : /トラックステーション/.test(n) ? OWN_KIND : 'SA・PA', pref, region: regionOf(pref), addr: r.addr, conf: r.parked ? '確実' : 'たぶん', basis: `自分が ${text(r)}${r.parked ? '。「大型で停められた」と付けた' : '。大型の枠があるかは調べていません'}`, checked: '', driver: '', url: '', place_id: r.pid, lat: r.lat, lng: r.lng, approx: false, restN: r.n, rest: text(r) }; });
+  return own.concat(base.map(s => by.has(s.id) ? { ...s, restN: by.get(s.id).n, rest: text(by.get(s.id)) } : s));
+}
+const median = l => { const s = [...l].sort((a, b) => a - b), n = s.length; return n ? (s[(n - 1) >> 1] + s[n >> 1]) / 2 : null; };
+export const areaKey = a => a ? a.pref + '|' + a.city : '';
+/**
+ * 市から市への、いつもの時間。仕事の場所（職場・積み降ろし・推定）を出てから、次の仕事の場所に着くまで。行きと帰りは同じ区間にまとめる。
+ * 使わない移動: 休みの日をはさむ・何をしていたか分からない空白が GAP_MIN 分より長い・走った距離が直線より短い・速すぎる・大きな寄り道。重なった運転は 1 回分だけ数える。
+ * all は、5 時間以上止まった移動（泊まり）を除いた、休憩こみの時間。
+ * 時間は、最近の LEG_LAST 回から出す（道や走り方が変わるため）。lo・hi は、4 回以上あるときの、早いほう・遅いほうの目安。
+ * 戻り値 [{ a, b, n, used（計算に使った回数）, drive, lo, hi, all, nAll, km, last, home（職場のある市の側。'a' か 'b' か ''） }]（時間は分）
+ */
+export const LEG_LAST = 10; const GAP_MIN = 30;
+export function legTimes(days, ix, names = {}, gapMin = GAP_MIN) {
+  // 市は住所から。住所の無い場所（職場など）は、いちばん近い、住所の分かる場所から決める
+  const pts = [], got = new Set(), memo = new Map(); for (const d of days) for (const e of d.events || []) if (e.type === 'visit' && e.placeId && e.lat != null && !got.has(e.placeId)) { got.add(e.placeId); const a = areaOf(names[e.placeId]?.a); if (a?.city) pts.push({ lat: e.lat, lng: e.lng, area: a }); }
+  const area = e => { const k = e.placeId || e.lat.toFixed(3) + ',' + e.lng.toFixed(3); if (!memo.has(k)) { const a = areaOf(names[e.placeId]?.a); memo.set(k, a?.city ? a : areaNear(e, pts) || null); } return memo.get(k); };
+  const prev = new Set(days.flatMap(d => (d.stops || []).filter(x => x.prev && x.kind !== 'その他').map(x => x.prev.date + '|' + x.prev.key)));
+  const all = new Map(), work = new Map(), off = new Set(), base = new Map(), own = e => names[e.placeId]?.w || ix.own.some(o => coKey(e.label || names[e.placeId]?.n || e.name).includes(o));
+  for (const d of days) {
+    const rest = isOff(d, ix, names), job = rest ? new Map() : guessStops(d, ix, names), used = workKeys(d); if (rest) off.add(d.date);
+    for (const e of d.events || []) {
+      if (!e.end || !(ms(e.end) > ms(e.start))) continue; all.set(e.key, e); if (rest || e.hidden || e.hierarchy > 0 || e.type !== 'visit' || e.lat == null) continue;
+      const sure = used.has(e.key) || prev.has(d.date + '|' + e.key); if (!sure && !job.has(e.key) && !(own(e) && ms(e.end) - ms(e.start) >= 15 * 60000)) continue;
+      work.set(e.key, e); if (own(e)) { const k = areaKey(area(e)); if (k) base.set(k, (base.get(k) || 0) + 1); }
+    }
+  }
+  // 時刻の順に、運転（車）と、いた所の分かる時間。車でない長い移動は、何か分からないので空白のまま
+  const E = [...all.values()], rows = E.map(e => { const car = e.type === 'move' && !e.hidden && isVehicle(e.mode); return { s: ms(e.start), t: ms(e.end), km: (e.distanceM || 0) / 1000, car, known: car || e.type === 'visit' || (e.distanceM != null && e.distanceM < 3000) }; }).filter(x => x.known).sort((a, b) => a.s - b.s);
+  const stops = [...work.values()].sort((a, b) => a.start.localeCompare(b.start)), m = new Map(), home = [...base].sort((a, b) => b[1] - a[1])[0]?.[0] || ''; let i = 0;
+  const hasOff = (from, to) => { for (let x = from; ; x += 864e5) { if (off.has(localDay(Math.min(x, to)))) return true; if (x >= to) return false; } };
+  for (let k = 1; k < stops.length; k++) {
+    const p = stops[k - 1], q = stops[k], from = ms(p.end), to = ms(q.start), A = area(p), B = area(q), line = haversine(p, q) / 1000; while (i < rows.length && rows[i].t <= from) i++;
+    if (!(to > from) || to - from > 3 * 864e5 || !A?.city || !B?.city || areaKey(A) === areaKey(B) || line < 20 || hasOff(from, to)) continue;
+    let drive = 0, km = 0, gap = 0, seen = from, at = from, long = false;
+    for (let j = i; j < rows.length && rows[j].s < to; j++) {
+      const x = rows[j], t = Math.min(x.t, to); if (x.s > seen) gap += x.s - seen; seen = Math.max(seen, t); if (!x.car) continue;
+      const s = Math.max(x.s, at); if (x.s - at >= 5 * 36e5) long = true; if (t > s) { drive += t - s; km += x.km * (t - s) / (x.t - x.s); at = t; }
+    }
+    if (to > seen) gap += to - seen; if (to - at >= 5 * 36e5) long = true; drive /= 60000;
+    if (gap > gapMin * 60000 || km < line || km > line * 1.9 + 30 || km / (drive / 60) > 100) continue;
+    const [a, b] = areaKey(A) < areaKey(B) ? [A, B] : [B, A], key = areaKey(a) + '⇔' + areaKey(b); if (!m.has(key)) m.set(key, { a, b, l: [] }); m.get(key).l.push({ drive, km, all: long ? null : (to - from) / 60000, at: localDay(q.start) });
+  }
+  return [...m.values()].map(({ a, b, l }) => { const r = l.slice(-LEG_LAST), w = r.map(x => x.all).filter(x => x != null), t = r.map(x => x.drive).sort((x, y) => x - y), q = f => t.length > 3 ? t[Math.round((t.length - 1) * f)] : null; return { a, b, n: l.length, used: r.length, drive: median(t), lo: q(.15), hi: q(.85), all: median(w), nAll: w.length, km: Math.round(median(r.map(x => x.km))), last: l[l.length - 1].at, home: areaKey(a) === home ? 'a' : areaKey(b) === home ? 'b' : '' }; })
+    .sort((x, y) => !!y.home - !!x.home || y.n - x.n || y.last.localeCompare(x.last));
+}
+/** 職場のある市から、その住所の市までの区間（職場と同じ市・記録の無い市は null） */
+export const homeLegTo = (legs, addr) => { const a = areaOf(addr), k = areaKey(a); return a?.city ? legs.find(l => l.home && areaKey(l.home === 'a' ? l.b : l.a) === k) || null : null; };
+const localDay = iso => { const d = new Date(iso), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };

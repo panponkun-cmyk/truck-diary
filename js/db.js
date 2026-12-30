@@ -16,7 +16,7 @@ function open() {
       if (!db.objectStoreNames.contains('spots')) db.createObjectStore('spots', { keyPath: 'k' });
     };
     r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
+    r.onerror = () => { dbp = null; rej(r.error); };  // つなげなかったら、次に頼まれたときにやり直す
   });
   return dbp;
 }
@@ -65,7 +65,7 @@ export async function saveDay(day) {
 }
 /** 届いた日を、今の中身と合わせて書く（読んで書くまで 1 つの処理なので、途中の手直しを消さない） */
 export async function mergeDays(list, opt = {}) {
-  touch(); let nNew = 0, nMerged = 0;
+  touch(); let nNew = 0, nMerged = 0; try {
   for (let i = 0; i < list.length; i += 200) {
     const tx = (await open()).transaction('days', 'readwrite'), s = tx.objectStore('days');
     for (const d of list.slice(i, i + 200)) {
@@ -84,6 +84,7 @@ export async function mergeDays(list, opt = {}) {
     }
     await done(tx); opt.onProgress?.(Math.min(list.length, i + 200), list.length);
   }
+  } finally { nRev++; }  // 何回かに分けて書くので、途中で読んで作った表を、書き終わったあとに作り直させる
   return { nNew, nMerged };
 }
 /** 前の版の手直しに印を付ける（1 回だけ）。since より後に変えた日は、PC へ送る分にする */

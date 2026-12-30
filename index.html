@@ -68,7 +68,7 @@
       <button id="nearBtnDiary"><svg class="ic" aria-hidden="true"><use href="#i-near"/></svg>停める場所</button>
     </div>
     <label id="slipBtn" class="filebtn wide" hidden><svg class="ic" aria-hidden="true"><use href="#i-cam"/></svg>指示書のスクショを送る<input type="file" id="slipFiles" name="slips" multiple accept="image/png,image/jpeg,image/webp" class="vh"></label>
-    <button type="button" class="findbar" data-act="findPlace"><svg class="ic" aria-hidden="true"><use href="#i-find"/></svg>行った場所と日付をさがす</button>
+    <button type="button" class="findbar" data-act="findPlace"><svg class="ic" aria-hidden="true"><use href="#i-find"/></svg>行った場所・かかる時間をさがす</button>
     <button id="coBtn" class="sub wide">荷主・納品先の記録をさがす</button>
 
     <div class="cols">
@@ -96,7 +96,7 @@
 
   <!-- カレンダー -->
   <section id="tab-calendar" class="tab">
-    <button type="button" class="findbar" data-act="findPlace"><svg class="ic" aria-hidden="true"><use href="#i-find"/></svg>行った場所と日付をさがす</button>
+    <button type="button" class="findbar" data-act="findPlace"><svg class="ic" aria-hidden="true"><use href="#i-find"/></svg>行った場所・かかる時間をさがす</button>
     <div class="daynav">
       <button id="prevMonth" class="icon" aria-label="前の月"><svg class="ic" aria-hidden="true"><use href="#i-l"/></svg></button>
       <label class="daytitle"><b id="monthTitle"></b><small>さわると月を選べます</small><input type="month" id="monthPick" name="month" aria-label="月を選ぶ"></label>
@@ -118,6 +118,7 @@
     <div id="spotMain">
     <button id="nearBtn" class="wide big"><svg class="ic" aria-hidden="true"><use href="#i-near"/></svg>いまいる所から近い順にさがす</button>
     <button id="aheadBtn" class="wide sub">進む方向でさがす（30分先・1時間先など）</button>
+    <button id="restBtn" class="wide sub">自分がよく停まる所</button>
     <button id="stayBtn" class="wide sub">自分が泊まった場所からえらぶ</button>
     <div id="aheadBar" class="aheadbar" hidden></div>
     <div class="filters"></div>

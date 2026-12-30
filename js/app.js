@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { parseTimeline, applyLog, dropStale, parseTimelineStream, groupByDay, groupTrackByDay, eventKey, matchSpot, daySummary, localDate, modeJa, haversine, isVehicle } from './timeline.js';
 import { createZip, createZipDeflate, readZip, crc32 } from './zip.js';
 import * as drive from './drive.js';
-import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, prevVisit, overnight, coName, farLink, stayPlaces, stayAnswer, mixStays, OWN_KIND, aheadSpots, companies, coKey, stayStats, areaOf, areaNear, visitIndex, findVisits, visitPrefs, nextStops, guessIndex, guessStops, isOff, weekStart, stopPos, nearTo, osmInfo, RULES, REGIONS, regionOf, findKey } from './rules.js';
+import { checkDay, fmtMin, matchPlace, visitName, stopTimes, waitByShipper, suggestVisit, prevVisit, overnight, coName, farLink, stayPlaces, stayAnswer, mixStays, OWN_KIND, aheadSpots, companies, coKey, stayStats, areaOf, areaNear, visitIndex, findVisits, visitPrefs, nextStops, guessIndex, guessStops, isOff, weekStart, restPlaces, mixRest, legTimes, homeLegTo, areaKey, stopPos, nearTo, osmInfo, RULES, REGIONS, regionOf, findKey } from './rules.js';
 import { makeXlsx } from './xlsx.js';
 import { bumpMemo, foldStops, foldGuess, carryHand, fillStop, hasContent, mergeDel, mergePlaces, mergeStays, mergePicks, withPicks, pickAt, cleanChoices, fileAlive, stampOld, toWire, fromWire, USER_FIELDS } from './sync.js';
 
@@ -55,7 +55,7 @@ function showTab(name) {
   $$('nav.tabs button').forEach(b => { const on = b.dataset.tab === name; b.classList.toggle('active', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   const same = $('#tab-' + name).classList.contains('active');
   $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
-  if (name === 'spots') showView(S.view);
+  if (name === 'spots') { showView(S.view); freshRest(); }
   if (name === 'calendar') renderCalendar();
   if (name === 'settings') renderSettings();
   if (!same) window.scrollTo(0, 0);
@@ -66,7 +66,7 @@ function showView(v) {
   $$('.seg button').forEach(b => { const on = b.dataset.view === v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
   $('#spotListBox').hidden = v === 'map'; $('#mapBox').hidden = v !== 'map';
   renderList();
-  if (v === 'map') { ensureMap(); setTimeout(() => S.map && S.map.invalidateSize(), 50); }
+  if (v === 'map') { ensureMap(); if (S.map && S.mapOld) drawSpots(); setTimeout(() => S.map && S.map.invalidateSize(), 50); }
 }
 $$('nav.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 $$('.seg button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
@@ -87,7 +87,27 @@ function setSpots(data) {
   remix();
 }
 /** 調べた場所に、「停められる」と答えた自分の場所を足す */
-function remix() { S.spots = mixStays(S.base, S.stays); S.spotsById = new Map(S.spots.map(s => [s.id, s])); }
+function remix() { S.spots = mixStays(mixRest(S.base, S.rest, S.stays), S.stays); S.spotsById = new Map(S.spots.map(s => [s.id, s])); S.listOld = S.mapOld = true; }
+/** 同じ中身の間だけ使い回す計算。作っている間に中身が変わったら作り直し、同時に頼まれたら 1 回で済ませる */
+const calcs = {};
+function calc(id, sig, make) {
+  const c = calcs[id] ||= {}, same = (a, b) => a.every((v, i) => v === b[i]); if (c.sig && same(c.sig, sig())) return Promise.resolve(c.val);
+  return c.p ||= (async () => { try { for (let i = 0; ; i++) { const s = sig(), v = await make(); const ok = same(s, sig()); if (i > 1 || ok) { if (!ok) setTimeout(freshRest, 3000); c.sig = s; return (c.val = v); } } } finally { c.p = null; } })();
+}
+/** 全部の日。続けて使う計算どうしで、読み直さずに分け合う（すぐ手放す。読むだけに使う） */
+let daysMemo = null;
+function allDaysShared() {
+  const k = gixRev(); if (daysMemo?.k === k) return daysMemo.p; const o = daysMemo = { k, p: db.allDays() }, drop = () => { if (daysMemo === o) daysMemo = null; };
+  o.p.then(() => setTimeout(drop, 3000), drop); return o.p;
+}
+/** 自分が停まった所を、記録から数えて停める場所に足す。変わったら、開いている一覧と地図も出し直す */
+async function ensureRest() {
+  const rest = await calc('rest', () => [gixRev(), today(), S.base, S.names], async () => { const base = S.base, names = S.names; return restPlaces(await allDaysShared(), base, await guessIx(), names, today()); }), sig = JSON.stringify(rest);
+  if (sig !== S.restSig) { S.rest = rest; S.restSig = sig; remix(); }
+  if ($('#tab-spots').classList.contains('active')) { if (S.listOld) renderList(); if (S.map && S.mapOld) drawSpots(); }
+}
+/** 停める場所の画面を開いているときだけ、裏で数え直す */
+function freshRest() { if ($('#tab-spots').classList.contains('active')) ensureRest().catch(() => {}); }
 async function loadSpots(force = false) {
   let cached = await db.getSpots();
   try {
@@ -115,7 +135,8 @@ function spotPass(s) {
   if (f.q) { const q = f.q.toLowerCase(); if (!(`${s.name} ${s.addr} ${s.pref}`.toLowerCase().includes(q))) return false; }
   return true;
 }
-function filteredSpots() { return S.spots.filter(spotPass); }
+const restList = () => { const q = S.filter.q.toLowerCase(); return S.spots.filter(s => s.restN && (!q || `${s.name} ${s.addr} ${s.pref}`.toLowerCase().includes(q))); };  // よく停まる所。調べた判定や種類では、しぼらない
+function filteredSpots() { return S.restOn ? restList() : S.spots.filter(spotPass); }
 
 const KIND_LABEL = { コインシャワー: 'シャワー', 'エネクスフリート（給油・シャワー）': 'エネクスフリート', 'スタンド（給油・シャワー）': 'スタンド', '飲食店・その他': '食堂ほか', [OWN_KIND]: '自分の場所' };
 function renderFilters() {
@@ -171,7 +192,7 @@ function spotHtml(s, withDist) {
     <div><span class="badge b-${esc(s.conf)}">${esc(s.conf)}</span><span class="hint">${esc(s.kind)}</span></div>
     <div class="addr">${esc(s.addr)}${s.approx ? '（地図の位置はおおよそ）' : ''}${s.lat == null ? '（地図の位置なし）' : ''}</div>
     ${facilityHtml(s)}
-    ${s.mine ? `<div class="addr"><span class="tag ok">自分</span>${esc(s.mine.replace(/^自分が /, ''))}</div>` : ''}${s.driver ? `<div class="addr">実際に停めた: ${esc(s.driver)}</div>` : ''}
+    ${s.rest ? `<div class="addr"><span class="tag ok">自分</span>${esc(s.rest)}</div>` : ''}${s.mine ? `<div class="addr"><span class="tag ok">自分</span>${esc(s.mine.replace(/^自分が /, ''))}</div>` : ''}${s.driver ? `<div class="addr">実際に停めた: ${esc(s.driver)}</div>` : ''}
     ${s.basis || s.osm ? `<details class="why"><summary>判定の理由</summary><div class="basis">${esc(s.basis)}${s.checked ? `（確認日 ${esc(s.checked)}）` : ''}</div>${osmHtml(s)}</details>` : ''}`;
 }
 
@@ -185,15 +206,18 @@ function spotActs(s, onMap = false) {
 
 // ---------- 停める場所 ----------
 function renderList() {
+  S.listOld = false;
   let list = filteredSpots(); const A = S.ahead, mins = new Map();
-  $('#aheadBar').hidden = !A; $('#aheadBar').innerHTML = A ? `<b>${esc(A.label)}</b><button type="button" class="mini sub" data-act="aheadOff">やめる</button>` : '';
+  $$('.filters details').forEach(d => (d.hidden = !!S.restOn && !A)); $('#aheadBar').hidden = !A && !S.restOn; $('#aheadBar').innerHTML = A || S.restOn ? `<b>${esc(A ? A.label : '自分がよく停まる所')}</b><button type="button" class="mini sub" data-act="aheadOff">やめる</button>` : '';
   if (A) { const r = aheadHits(); for (const x of r) if (x.min != null) mins.set(x.s, x.min); list = r.map(x => x.s); }
+  else if (S.restOn) list.sort((a, b) => b.restN - a.restN || a.name.localeCompare(b.name, 'ja'));
   else if (S.myPos) list = list.filter(s => s.lat != null).map(s => [haversine(S.myPos, s), s]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
   else list.sort((a, b) => (a.lat == null) - (b.lat == null) || CONFS.indexOf(a.conf) - CONFS.indexOf(b.conf) || a.pref.localeCompare(b.pref, 'ja') || a.name.localeCompare(b.name, 'ja'));
-  $('#listCount').textContent = S.spots.length ? `${list.length.toLocaleString()} 件${A || S.myPos ? '・近い順' : ''}` : '';
+  $('#listCount').textContent = S.spots.length ? `${list.length.toLocaleString()} 件${S.restOn && !A ? '・よく停まる順' : A || S.myPos ? '・近い順' : ''}` : '';
   $('#spotList').innerHTML = !S.spots.length ? `<div class="empty">停める場所のデータがまだ入っていません。${S.local ? '設定の「くわしい設定」から読み込み直してください。' : '右上のボタンで PC と同期すると入ります。'}</div>`
     : list.length ? list.slice(0, S.listLimit).map(s => `<div class="spot">${spotHtml(s, true)}${mins.has(s) ? `<div class="addr">あと約 ${durJa(mins.get(s))}（目安）</div>` : ''}<div class="acts">${spotActs(s)}</div></div>`).join('')
     : A ? `<div class="empty">${A.around ? '50km 以内には見つかりませんでした。「しぼりこむ」の条件を減らしてください。' : 'この先には見つかりませんでした。時間を長くするか、条件を減らしてください。'}</div>`
+    : S.restOn ? '<div class="empty">まだありません。SA・PA・道の駅などに30分以上いると、ここに出ます。</div>'
     : '<div class="empty">当てはまる場所がありません。「しぼりこむ」の条件を減らすか、言葉を変えてください。</div>';
   $('#moreBtn').hidden = list.length <= S.listLimit;
 }
@@ -208,9 +232,10 @@ function whereAmI() {
 async function showNear() {
   if (!$('#tab-spots').classList.contains('active')) { S.view = 'list'; showTab('spots'); }
   if (!(await whereAmI())) return;
-  S.ahead = null; closeStays(); S.listLimit = 40; renderList(); if (S.map) drawSpots();
+  S.ahead = null; S.restOn = false; closeStays(); S.listLimit = 40; renderList(); if (S.map) drawSpots(); freshRest();
   if (S.map && S.view === 'map') focusMe();
 }
+$('#restBtn').addEventListener('click', async () => { S.ahead = null; S.restOn = true; S.listLimit = 40; if (S.rest) renderList(); try { await ensureRest(); } catch (e) { status('記録を読めませんでした: ' + e.message, 9000); } renderList(); if (S.map) drawSpots(); $('#aheadBar').scrollIntoView({ block: 'nearest' }); });
 $('#nearBtn').addEventListener('click', showNear);
 $('#nearBtnDiary').addEventListener('click', showNear);
 
@@ -234,7 +259,7 @@ async function aheadDialog() {
     const dest = o.to ? prefPos(o.to) : null; if (!dest && pos.heading == null) { status('行き先の県を選んでください'); return false; }
     localStorage.setItem('td-ahead', JSON.stringify(o));
     S.ahead = { ...(dest ? { dest } : { heading: pos.heading }), from, to, shower: o.shower, h24: o.h24, label: [o.to ? `${o.to}方面` : 'いまの向き', tj, o.shower && 'シャワー', o.h24 && '24時間'].filter(Boolean).join('・') };
-    closeStays(); S.listLimit = 40; renderList(); if (S.map) { drawSpots(); if (S.view === 'map') focusMe(); }
+    S.restOn = false; closeStays(); S.listLimit = 40; renderList(); if (S.map) { drawSpots(); if (S.view === 'map') focusMe(); }
   });
 }
 $('#aheadBtn').addEventListener('click', aheadDialog);
@@ -276,7 +301,7 @@ async function answerStay(keys, v) {
 $('#stayBtn').addEventListener('click', () => { S.stayN = 20; openStays(); });
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'), act = b && b.dataset.act; if (!act) return;
-  if (act === 'aheadOff') { S.ahead = null; renderList(); if (S.map) drawSpots(); }
+  if (act === 'aheadOff') { S.ahead = null; S.restOn = false; renderList(); if (S.map) drawSpots(); }
   else if (act === 'stayBack') { closeStays(); window.scrollTo(0, 0); }
   else if (act === 'stayTab') openStays(b.dataset.v);
   else if (act === 'stayMore') { S.stayN += 20; renderStays(); }
@@ -355,7 +380,7 @@ $('#pickGo').addEventListener('click', () => pickCard()); $('#pickSeen').addEven
 
 // ---------- 荷主・納品先 ----------
 async function coCard(name) {
-  const days = await db.allDays(), c = companies(days, stopPlace).find(x => x.key === coKey(name)), st = c && stayStats(days, stopPlace).get(c.key); if (!c) return status('この会社の記録はまだありません');
+  const days = await allDaysShared(), c = companies(days, stopPlace).find(x => x.key === coKey(name)), st = c && stayStats(days, stopPlace).get(c.key); if (!c) return status('この会社の記録はまだありません');
   const pl = S.places.find(p => coKey(p.name) === c.key), pos = pl && pl.lat != null ? pl : c.pos, und = (await db.getMeta('unkoUndated')) || {};
   // 指示書の画像（新しい順に 6 枚まで）と、名前の合う構内図・案内
   const guide = (und.images || []).filter(x => { const h = coKey(x.placeHint); return h.length >= 3 && (c.key.includes(h) || h.includes(c.key)); }).map(x => unkoFileId(x.img, UNDATED));
@@ -366,7 +391,7 @@ async function coCard(name) {
   dialog(`<h3>${esc(c.name)}</h3>
     <div class="acts">${c.tels.slice(0, 3).map(t => `<a class="btn" href="tel:${esc(t.replace(/[^\d+]/g, ''))}">電話 ${esc(t)}</a>`).join('')}${pos ? `<a class="btn sub" href="${esc(navUrl(pos))}" target="_blank" rel="noopener">ナビ</a>` : ''}${c.pid ? `<a class="btn sub" href="${esc(gmapsPlace(c.name, c.pid))}" target="_blank" rel="noopener">Google マップ${c.tels.length ? '' : '（電話・営業時間）'}</a>` : ''}</div>
     <dl class="kv">${row('最後に行った日', esc(dateFull(c.last)))}${row('行った回数', `${c.count} 回`)}
-      ${row('待ち時間', c.waitN ? `平均 ${durJa(c.waitAvg)}、最大 ${durJa(c.waitMax)}（${c.waitN} 回分）` : '')}${row('いた時間', st?.n ? `いつもは ${durJa(st.usual)}、最長 ${durJa(st.max)}（${st.n} 回分）` : '')}
+      ${row('職場からの時間', homeLeg(await legList(), c.addrs[0] || ''))}${row('待ち時間', c.waitN ? `平均 ${durJa(c.waitAvg)}、最大 ${durJa(c.waitMax)}（${c.waitN} 回分）` : '')}${row('いた時間', st?.n ? `いつもは ${durJa(st.usual)}、最長 ${durJa(st.max)}（${st.n} 回分）` : '')}
       ${row('住所', c.addrs.slice(0, 2).map(esc).join('<br>'))}${row('担当', c.people.slice(0, 3).map(esc).join('、'))}${row('荷物', c.cargo.slice(0, 4).map(esc).join('、'))}</dl>
     ${pl?.note && !c.addrs.includes(pl.note) ? `<p class="note">${esc(pl.note)}</p>` : ''}${notes.length ? `<h4>指示書に書いてあったこと</h4>${notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}` : ''}
     <div class="row"><button type="button" class="sub" data-act="coNote" data-n="${esc(c.name)}">${pl?.note && !c.addrs.includes(pl.note) ? 'メモを直す' : '受付や入口のメモを書く'}</button></div>
@@ -378,7 +403,7 @@ const dateFull = d => `${d.slice(0, 4)}年${dateJa(d)}`;
 // ---- 行った場所をさがす（県・市・場所の名前・会社・荷物・年月）。端末の中だけでさがす ----
 async function findIndex() {
   const sig = [revNow(), S.places.length, Object.keys(S.names).length, S.spots.length].join('|'); if (S.find?.sig === sig) return S.find.idx;
-  const days = await db.allDays(), pts = [], memo = new Map(), nears = new Map();
+  const days = await allDaysShared(), pts = [], memo = new Map(), nears = new Map();
   for (const s of S.spots) if (s.lat != null) { const a = areaOf((s.addr || '').startsWith(s.pref || '-') ? s.addr : (s.pref || '') + (s.addr || '')); if (a?.city) pts.push({ lat: s.lat, lng: s.lng, area: a }); }
   const got = new Set(); for (const d of days) for (const e of d.events || []) if (e.type === 'visit' && e.placeId && e.lat != null && !got.has(e.placeId)) { got.add(e.placeId); const a = areaOf(S.names[e.placeId]?.a); if (a?.city) pts.push({ lat: e.lat, lng: e.lng, area: a }); }
   const info = e => {
@@ -389,18 +414,30 @@ async function findIndex() {
   };
   const idx = visitIndex(days, info); S.find = { sig, idx }; return idx;
 }
+/** 市から市への、いつもの時間（記録が変わったときだけ数え直す） */
+const legList = () => calc('legs', () => [gixRev(), S.names], async () => { const names = S.names; return legTimes(await allDaysShared(), await guessIx(), names); });
+const about = m => durJa(Math.max(5, Math.round(m / 5) * 5));
+const withRest = l => l.nAll && l.all >= l.drive + 5;
+/** 職場のある市から、その住所の市まで（記録が無ければ空） */
+const homeLeg = (legs, addr) => { const l = homeLegTo(legs, addr); return l ? `運転 ${about(l.drive)}${withRest(l) ? `、休憩も入れて ${about(l.all)}` : ''}（${l.used > 1 ? `最近の ${l.used}回のまん中` : '1回だけの記録'}）` : ''; };
+/** to: 行き先の市。無ければ、職場のある市から見る */
+const legHtml = (l, to = '') => { const flip = to ? areaKey(l.a) === to : l.home === 'b', [x, y] = flip ? [l.b, l.a] : [l.a, l.b];
+  return `<div class="leg"><b>${esc(x.city)} → ${esc(y.city)}</b><span>運転 ${about(l.drive)}</span>${l.lo != null && about(l.lo) !== about(l.hi) ? `<span class="hint">早いと ${about(l.lo)}、遅いと ${about(l.hi)}</span>` : ''}${withRest(l) ? `<span class="hint">休憩も入れて ${about(l.all)}</span>` : ''}<span class="hint">${l.km}km、これまで ${l.n}回、最後 ${esc(l.last.replaceAll('-', '/'))}</span></div>`; };
+const legsTo = (legs, area) => { const k = areaKey(area); return !area?.city ? [] : legs.filter(l => areaKey(l.a) === k || areaKey(l.b) === k); };
 async function findPlace() {
   const form = dialog(`<div class="find"><h3>行った場所をさがす</h3><input type="search" name="q" autocomplete="off" enterkeyhint="search" aria-label="県・市・場所の名前・会社でさがす" placeholder="県・市・場所の名前・会社" value="${esc(S.findQ || '')}">
     <div id="findHits" aria-live="polite"><p class="hint">準備しています…</p></div></div><div class="row end"><button type="button" class="sub" data-act="findClose">閉じる</button></div>`, () => { document.activeElement?.blur(); return false; });
   const q = form.elements.q, box = $('#findHits'); let lim = 30, idx; await new Promise(r => setTimeout(r, 30));  // 先に画面を出してから数える
-  try { idx = await findIndex(); } catch (e) { box.innerHTML = `<p>記録を読めませんでした: ${esc(e.message)}</p>`; return; }
+  let legs = [], late = []; try { idx = await findIndex(); legs = await legList(); late = legs.filter(l => l.last >= addDays(today(), -365)); } catch (e) { box.innerHTML = `<p>記録を読めませんでした: ${esc(e.message)}</p>`; return; }
   const time = r => r.start ? `${hm(r.start, r.date)}${r.end ? `〜${hm(r.end, r.date)}` : ''}` : r.time || '', work = r => r.work.map(w => `${w.kind === '積地' ? '積み' : w.kind === '降地' ? '降ろし' : ''} ${w.company}`.trim()).filter(Boolean).join('、');
   const row = r => `<button type="button" data-act="goDay" data-d="${esc(r.date)}"><span>${esc(dateFull(r.date))}<span class="hint">　${esc(time(r))}${work(r) ? `　${esc(work(r))}` : ''}</span></span></button>`;
   const draw = () => {
     if (!form.contains(box)) return; S.findQ = q.value; const f = findVisits(idx, q.value, Number(today().slice(0, 4)));
-    if (!f) { const l = visitPrefs(idx); box.innerHTML = `<p class="hint">例: 「福山」「広島 倉庫」「大阪 2024年」「去年 名古屋」。空白で区切ると、両方にあてはまるものだけ出ます。</p>${l.length ? `<h4>行った県からえらぶ</h4><div class="prefs">${l.map(p => `<button type="button" class="sub" data-pref="${esc(p.pref)}">${esc(p.pref)}<span class="hint">${p.days}日</span></button>`).join('')}</div>` : ''}`; return; }
+    if (!f) { const l = visitPrefs(idx); box.innerHTML = `<p class="hint">例: 「福山」「広島 倉庫」「大阪 2024年」「去年 名古屋」。空白で区切ると、両方にあてはまるものだけ出ます。</p>${legs.length ? `<h4>よく行く先まで、いつも何時間</h4><div class="legs">${(late.length ? late : legs).slice(0, 5).map(x => legHtml(x)).join('')}</div><p class="hint">市の名前を入れるか、下の県を押すと、ほかの行き先も出ます。</p>` : ''}${l.length ? `<h4>行った県からえらぶ</h4><div class="prefs">${l.map(p => `<button type="button" class="sub" data-pref="${esc(p.pref)}">${esc(p.pref)}<span class="hint">${p.days}日</span></button>`).join('')}</div>` : ''}`; return; }
     if (!f.places.length) { box.innerHTML = '<p>見つかりませんでした。</p><p class="hint">短い言葉（市の名前だけ、店の名前の一部だけなど）にすると見つかることがあります。通っただけで寄っていない所は出ません。</p>'; return; }
-    box.innerHTML = `${f.days ? `<div class="ans"><span class="hint">最後に行ったのは</span><br><b>${esc(dateFull(f.last))}</b><br><span class="hint">${f.days > 1 ? `全部で ${f.days} 日・${f.places.filter(p => !p.home).length} か所、はじめは ${esc(dateFull(f.first))}` : 'この 1 日だけです'}</span></div>` : ''}
+    const areas = new Map(); for (const p of f.places) { const a = !p.home && areaOf(p.addr); if (a?.city) areas.set(areaKey(a), a); }
+    const goes = [...new Map([...areas.values()].flatMap(a => legsTo(legs, a).map(x => [x, areaKey(a)]))).entries()].sort((x, y) => !!y[0].home - !!x[0].home || y[0].n - x[0].n).slice(0, 4);
+    box.innerHTML = `${f.days ? `<div class="ans"><span class="hint">最後に行ったのは</span><br><b>${esc(dateFull(f.last))}</b><br><span class="hint">${f.days > 1 ? `全部で ${f.days} 日・${f.places.filter(p => !p.home).length} か所、はじめは ${esc(dateFull(f.first))}` : 'この 1 日だけです'}</span></div>` : ''}${goes.length ? `<h4>ここまで、いつも何時間</h4><div class="legs">${goes.map(([x, k]) => legHtml(x, k)).join('')}</div>` : ''}
       ${f.places.slice(0, lim).map((p, i) => `<details${i === 0 && f.places.length === 1 ? ' open' : ''}><summary><span class="pl"><b>${esc(p.name)}</b><br>${esc(dateFull(p.last))}${p.days > 1 ? `<span class="hint">　ほか ${p.days - 1} 日</span>` : ''}${p.addr && p.addr !== p.name ? `<br><span class="hint">${esc(p.addr)}</span>` : ''}</span></summary><div class="menu" data-i="${i}"></div></details>`).join('')}
       ${f.places.length > lim ? `<div class="row"><button type="button" class="sub" data-more="1">もっと見る（あと ${f.places.length - lim} か所）</button></div>` : ''}`;
     // 日付の一覧は、開いたときに作る（自宅のように何千日もある所があるため）
@@ -451,7 +488,7 @@ function focusMe() {
 function popupHtml(s) { return `<div>${spotHtml(s)}<div class="acts">${spotActs(s, true)}</div></div>`; }
 function drawSpots() {
   if (!S.map) return;
-  S.spotLayer.clearLayers();
+  S.mapOld = false; S.spotLayer.clearLayers();
   const list = S.ahead ? aheadHits().map(x => x.s) : filteredSpots(); let n = 0;
   for (const s of list) {
     if (s.lat == null || s.nomap) continue;
@@ -585,7 +622,7 @@ const gixRev = () => db.daysRev() + '|' + revNow(), gixOk = () => S.gix && S.gix
 async function guessIx() {
   if (gixOk()) return S.gix;
   return gixing || (gixing = (async () => {
-    try { for (let i = 0; ; i++) { const rev = gixRev(), names = S.names, ix = guessIndex(await db.allDays(), names); if (i > 1 || (rev === gixRev() && names === S.names)) { S.gix = ix; S.gixRev = rev; return ix; } } }  // 作っているあいだに中身が変わったら作り直す
+    try { for (let i = 0; ; i++) { const rev = gixRev(), names = S.names, ix = guessIndex(await allDaysShared(), names); if (i > 1 || (rev === gixRev() && names === S.names)) { S.gix = ix; S.gixRev = rev; return ix; } } }  // 作っているあいだに中身が変わったら作り直す
     finally { gixing = null; }
   })());
 }
@@ -916,7 +953,7 @@ $('#dlg').addEventListener('close', () => { if ($('#dlg').open) return;  // 続�
   $('#dlgForm').innerHTML = ''; if (S.dlgUrl) { URL.revokeObjectURL(S.dlgUrl); S.dlgUrl = null; } if (dlgPending) { dlgPending = false; loadDay(S.date); } });
 $('#dlg').addEventListener('click', e => { if (e.target === e.currentTarget && $('#dlgForm').querySelector('.menu')) $('#dlg').close(); });
 /** 中身が変わったあと、見ている画面を出し直す（カレンダーを開いていれば、カレンダーも） */
-async function refreshDay() { if ($('#dlg').open) dlgPending = true; else await loadDay(S.date); if ($('#tab-calendar').classList.contains('active')) renderCalendar(); }
+async function refreshDay() { if ($('#dlg').open) dlgPending = true; else await loadDay(S.date); if ($('#tab-calendar').classList.contains('active')) renderCalendar(); freshRest(); }
 
 function evMenu(ev) {
   const s = ev.spotId && S.spotsById.get(ev.spotId), k = esc(ev.key), item = (act, text) => `<button type="button" data-act="${act}" data-k="${k}">${text}</button>`;
@@ -1891,20 +1928,24 @@ $('#driveOff').addEventListener('click', async () => {
 });
 
 // ---------- 次の仕事 ----------
+let nextSeq = 0;
 async function renderNext() {
-  const box = $('#nextBox'), d0 = today(); if (S.date !== d0) { box.hidden = true; return; }
-  const list = nextStops(await db.daysBetween(d0, addDays(d0, 60)), d0, Date.now(), (await db.getMeta('nextDone')) || {}), n = list[0];
+  const box = $('#nextBox'), d0 = today(), my = ++nextSeq;  // 後から始まった描き直しがあれば、先の分は出さない（「済んだ」の直後に前の仕事が戻らないように）
+  if (S.date !== d0) { box.hidden = true; return; }
+  const list = nextStops(await db.daysBetween(d0, addDays(d0, 60)), d0, Date.now(), (await db.getMeta('nextDone')) || {}), n = list[0]; if (my !== nextSeq) return;
   if (!n) { box.hidden = true; box.innerHTML = ''; return; }
   // これまでの記録は、中身が変わったときだけ数え直す
-  if (S.coStat?.rev !== revNow()) { const days = await db.allDays(); S.coStat = { rev: revNow(), stay: stayStats(days, stopPlace), pos: new Map(companies(days, stopPlace).map(c => [c.key, c.pos])) }; }
-  if (S.date !== d0) return;
+  const legs = await legList(); await ensureRest();
+  if (S.coStat?.rev !== revNow()) { const days = await allDaysShared(); S.coStat = { rev: revNow(), stay: stayStats(days, stopPlace), pos: new Map(companies(days, stopPlace).map(c => [c.key, c.pos])) }; }
+  if (S.date !== d0 || my !== nextSeq) return;
   const x = n.stop, key = coKey(x.company), pos = stopPos(x, S.places, S.coStat.pos.get(key)), st = S.coStat.stay.get(key), day = d => d === d0 ? '今日' : d === addDays(d0, 1) ? 'あした' : dateJa(d), what = k => k === '積地' ? '積み' : '降ろし';
   const nav = pos && !pos.rough ? navUrl(pos) : x.address ? 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(x.address) : pos ? navUrl(pos) : '';
   const near = pos ? nearTo(S.spots.filter(s => s.conf === '確実' || s.conf === 'たぶん'), pos).slice(0, 3) : [], m = list[1];
+  const way = homeLeg(legs, x.address || '');
   S.nextPos = pos && { lat: pos.lat, lng: pos.lng, label: `${x.company || x.address || '次の仕事'}の近く` };
   box.innerHTML = `<h2>次の仕事</h2><div class="when">${esc(day(n.date))} ${esc(x.time || '')} <span class="tag ${esc(x.kind)}">${what(x.kind)}</span></div>
     <div class="who">${esc(x.company || x.address || '行き先の名前なし')}</div>${x.company && x.address ? `<div class="addr">${esc(x.address)}</div>` : ''}
-    ${x.arriveDate ? `<div>${esc(day(x.arriveDate))}のうちに着く予定</div>` : ''}${x.cargo ? `<div class="hint">荷物: ${esc(x.cargo)}</div>` : ''}${st?.n ? `<div class="hint">ここは、いつも ${durJa(st.usual)}くらい（最長 ${durJa(st.max)}、${st.n} 回分）</div>` : ''}
+    ${x.arriveDate ? `<div>${esc(day(x.arriveDate))}のうちに着く予定</div>` : ''}${x.cargo ? `<div class="hint">荷物: ${esc(x.cargo)}</div>` : ''}${st?.n ? `<div class="hint">ここは、いつも ${durJa(st.usual)}くらい（最長 ${durJa(st.max)}、${st.n} 回分）</div>` : ''}${way ? `<div class="hint">職場から ${way}</div>` : ''}
     <div class="acts">${nav ? `<a class="btn" href="${esc(nav)}" target="_blank" rel="noopener">ナビ</a>` : ''}${x.tel ? `<a class="btn sub" href="tel:${esc(x.tel.replace(/[^\d+]/g, ''))}">電話</a>` : x.pid ? `<a class="btn sub" href="${esc(gmapsPlace(x.company || x.address, x.pid))}" target="_blank" rel="noopener">電話をしらべる</a>` : ''}
       ${x.company ? `<button type="button" class="sub" data-act="coCard" data-n="${esc(x.company)}">前の記録</button>` : ''}<button type="button" class="sub" data-act="nextDone" data-k="${esc(x.id)}">済んだ</button></div>
     ${near.length ? `<h3>近くで大型が停められる所${pos.rough ? '（市の中心から）' : ''}</h3><ul>${near.map(({ s, km }) => `<li><b>${km.toFixed(1)} km</b><span>${esc(s.name)}<br><span class="hint">${esc(s.conf)}・${esc(s.kind)}</span></span><a class="btn mini" href="${esc(navUrl(s))}" target="_blank" rel="noopener">ナビ</a></li>`).join('')}</ul><button type="button" class="sub mini" data-act="nextNear">もっと見る</button>` : ''}

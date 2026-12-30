@@ -274,3 +274,5 @@ dialog h4 { margin: 18px 0 6px; font-size: 16px; } dialog .chips { margin: 12px 
 /* 休みの日・週の回数 */
 .offday { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .offday p { margin: 0; } .offday b { font-size: 20px; } .offday .hint { display: block; } .offday button { flex: none; }
 .week { margin: 12px 0 10px; } .week .hint { display: block; }
+/* いつもの時間 */
+.leg { padding: 10px 14px; border-radius: 14px; background: var(--bg); margin: 0 0 8px; } .leg b, .leg > span { display: block; overflow-wrap: anywhere; }

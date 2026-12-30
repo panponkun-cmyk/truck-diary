@@ -59,7 +59,7 @@ export async function saveDay(day) {
     const st = g.result;
     if (st && st.updatedAt !== day.updatedAt) out = mergeDay(day, st);
     out.updatedAt = new Date().toISOString();
-    if (!hasContent(out) && !out.del && !out.memoV && !out.workAt) s.delete(out.date); else s.put(out);
+    if (!hasContent(out) && !out.del && !out.memoV && !out.workAt && !out.offAt) s.delete(out.date); else s.put(out);
   };
   await done(tx); return out;
 }

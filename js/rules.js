@@ -83,7 +83,12 @@ export function stopTimes(st) {
  * 戻り値: { bindMin, driveMin, driveKm, maxContMin, restMin, avg2DriveMin, waitMin, workMin, span, alerts:[{level,msg}] }
  * level: 'ng'（超えている）/ 'warn'（近い・努力目標を下回る）/ 'info'
  */
-export function checkDay(day, prevDay, nextDay) {
+export function checkDay(day, prevDay, nextDay, off = null) {
+  if (off) {  // 休みの日の運転は、拘束・運転・休息に数えない（走った距離だけ出す）
+    const bare = d => ({ ...d, events: [], stops: [], work: null }), rest = d => d && off(d) ? bare(d) : d;
+    if (off(day)) return { ...checkDay(bare(day), null, null), driveKm: drives(day.events).reduce((n, d) => n + d.km, 0), alerts: [], off: true };
+    prevDay = rest(prevDay); nextDay = rest(nextDay);
+  }
   const dr = drives(day.events);
   const span = workSpan(day);
   const dMs = driveMs(dr), driveMin = ceilMin(dMs);
@@ -485,27 +490,48 @@ const G_WORK = /倉庫|物流|運輸|運送|通運|配送|流通センター|ロ
 const G_SHOP = /ローソン|セブン|ファミリーマート|ミニストップ|ポプラ|apollo|アポロ|ENEOS|エネオス|出光|コスモ石油|エネクス|宇佐美|SS|サービスステーション|給油|石油|道の駅|SA|PA|サービスエリア|パーキング|駐車場|ショッピング|スーパー|ホームセンター|ナフコ|コメリ|コーナン|トライアル|イオン|ゆめ|ドラッグ|コスモス|スポーツ|免許|病院|医療|医院|クリニック|銀行|郵便局|信用金庫|温泉|ホテル|旅館|銭湯|湯|食堂|ランチ|ラーメン|うどん|レストラン|カフェ|マクドナルド|すき家|吉野家|松屋|駅|バス|公園|キャンプ|学校|神社|寺|市役所|警察|文化センター|コミュニティ|福祉|介護|葬|自動車販売|トヨタ|日産|タイヤ|オートバックス|車検|整備|カスタマーセンター|ダイソー|ニトリ|ヤマダ|エディオン|ケーズ|シャワー|ネットカフェ|快活|ジム|ゴルフ|パチンコ|ボウル|カラオケ|フードパーク|トラックステーション|洗車|レンタ|ドコモ|ソフトバンク|直売|モール|プラザ|ガス.*支店/;
 /** 推定に使う表（全部の日から 1 回作る）。own: 職場の名前、seen: 場所ごとの行った日、known: 積み降ろしをしたことがある場所、prev: 次の日の積み降ろしに使われた訪問 */
 export function guessIndex(days, names = {}) {
-  const own = [...new Set(Object.values(names).filter(x => x?.w && x.n).map(x => coKey(x.n.normalize('NFKC').replace(/\(.*$/, '')).slice(0, 5)).filter(x => x.length > 2))], seen = new Map(), known = new Map(), prev = new Set(), rec = [];
-  const byDate = new Map(days.map(d => [d.date, d])), hit = (d, k) => { const e = (d?.events || []).find(e => e.key === k); if (e?.placeId) known.set(e.placeId, (known.get(e.placeId) || 0) + 1); };
+  const own = [...new Set(Object.values(names).filter(x => x?.w && x.n).map(x => coKey(x.n.normalize('NFKC').replace(/\(.*$/, '')).slice(0, 5)).filter(x => x.length > 2))], seen = new Map(), known = new Map(), prev = new Set(), rec = [], said = new Map(), of = p => { if (!said.has(p)) said.set(p, { no: [], reset: '', docs: 0, kinds: new Set() }); return said.get(p); };
+  const byDate = new Map(days.map(d => [d.date, d])), hit = (d, k, x) => {
+    const e = (d?.events || []).find(e => e.key === k); if (!e?.placeId) return; known.set(e.placeId, (known.get(e.placeId) || 0) + 1);
+    const s = of(e.placeId); s.kinds.add(x.kind); if (!x.guess) s.docs++; else { const at = x.guessAt || x.editedAt || ''; if (at > s.reset) s.reset = at; }  // 決めた時刻で比べる（あとからメモを直しただけでは、「違う」を取り消さない）
+  };
   for (const d of [...days].sort((a, b) => a.date.localeCompare(b.date))) {
     const p = new Set((d.events || []).filter(e => e.type === 'visit' && e.placeId).map(e => e.placeId)); if (p.size) rec.push(d.date);
     for (const k of p) { if (!seen.has(k)) seen.set(k, []); seen.get(k).push(d.date); }
-    for (const x of d.stops || []) { if (x.kind === 'その他') { if (x.prev) prev.add(x.prev.date + '|' + x.prev.key); } else if (x.visitKey) hit(d, x.visitKey); else if (x.prev) { prev.add(x.prev.date + '|' + x.prev.key); hit(byDate.get(x.prev.date), x.prev.key); } }
+    for (const x of d.stops || []) { if (x.kind === 'その他') { if (x.prev) prev.add(x.prev.date + '|' + x.prev.key); } else if (x.visitKey) hit(d, x.visitKey, x); else if (x.prev) { prev.add(x.prev.date + '|' + x.prev.key); hit(byDate.get(x.prev.date), x.prev.key, x); } }
+    for (const e of d.events || []) if (e.noStopAt && e.placeId) { const s = of(e.placeId); if (e.noStop) s.no.push(e.noStopAt); else if (e.noStopAt > s.reset) s.reset = e.noStopAt; }
   }
-  return { own, seen, known, prev, rec };
+  // 1 回押した答えを、場所ごとに覚える。no: 「違う」の場所（あとから取り消した・積み降ろしと決めたら戻る。指示書や手で足した分のある場所は、それより多く「違う」を押したときだけ）、kind: いつも同じ種類の場所
+  const no = new Set(), kind = new Map();
+  for (const [p, s] of said) { if (s.no.filter(at => at > s.reset).length > s.docs) no.add(p); if (s.kinds.size === 1) kind.set(p, [...s.kinds][0]); }
+  return { own, seen, known, prev, rec, no, kind };
 }
 const near30 = (list, date) => { const at = n => new Date(Date.parse(date + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10), a = at(-30), b = at(30); let n = 0; for (const d of list) if (d >= a && d <= b) n++; return n; };
-/** その日の訪問のうち、積み降ろしらしいものの key。15 分以上いた倉庫・工場・会社か、前に積み降ろしをした場所。毎日のように行く所（基地）・職場・店・給油所は入れない */
+/** その日の訪問のうち、積み降ろしらしいもの。Map(訪問の key → 種類。前にその場所でしたことから決まれば「積地」「降地」、決まらなければ ''）。15 分以上いた倉庫・工場・会社か、前に積み降ろしをした場所。毎日のように行く所（基地）・職場・店・給油所は入れない */
 export function guessStops(day, ix, names = {}) {
-  const out = new Set(); if (!day || !ix) return out; const stops = day.stops || [], used = new Set(stops.map(x => x.visitKey).filter(Boolean)), open = stops.filter(x => !x.visitKey).map(x => x.company).filter(Boolean);
+  const out = new Map(); if (!day || !ix) return out; const stops = day.stops || [], used = new Set(stops.map(x => x.visitKey).filter(Boolean)), open = stops.filter(x => !x.visitKey).map(x => x.company).filter(Boolean);
   for (const e of day.events || []) {
-    if (e.type !== 'visit' || e.hidden || e.noStop || e.hierarchy > 0 || !e.end || used.has(e.key) || ix.prev.has(day.date + '|' + e.key) || /HOME|WORK/.test(e.semanticType || '')) continue;
+    if (e.type !== 'visit' || e.hidden || e.noStop || ix.no.has(e.placeId) || e.hierarchy > 0 || !e.end || used.has(e.key) || ix.prev.has(day.date + '|' + e.key) || /HOME|WORK/.test(e.semanticType || '')) continue;
     const g = names[e.placeId] || {}, n = String(e.label || g.n || e.name || '').normalize('NFKC'), min = (Date.parse(e.end) - Date.parse(e.start)) / 60000, k = ix.known.get(e.placeId) || 0;
     if ((!n && !k) || (g.w && !e.label) || !(min >= 15) || min > (k ? 1440 : 600) || ix.own.some(o => coKey(n).includes(o))) continue;
     if (G_SHOP.test(n) && k < 2) continue;
     if (!k) { if (n === String(g.a || '').normalize('NFKC') || !G_WORK.test(n)) continue; const c = near30(ix.seen.get(e.placeId) || [], day.date); if (c >= 8 && c / Math.max(1, near30(ix.rec, day.date)) >= .35) continue; }
     if (open.some(c => sameCompany(c, n))) continue;  // 指示書はあるが、訪問に付いていないだけの分
-    out.add(e.key);
+    out.set(e.key, ix.kind.get(e.placeId) || '');
   }
   return out;
 }
+/**
+ * 仕事の無い日（休み）か。本人が決めていれば（offAt）それに従う。自動では、家にいた日で、車で 100km 未満・職場に寄っていない・積み降ろしも無い日だけ。
+ * 家にいない日は、出先で休んだ仕事の日かもしれないので休みにしない。today 以後は、まだ終わっていないので決めない
+ */
+export function isOff(day, ix, names = {}, today = '') {
+  if (!day) return false; if (day.offAt) return !!day.off;
+  if (!ix || (today && day.date >= today) || day.work?.start || day.work?.end || (day.stops || []).length) return false;
+  const V = (day.events || []).filter(e => e.type === 'visit'); if (!V.some(e => /HOME/.test(e.semanticType || ''))) return false;
+  // 仕事をした跡: Google が「職場」とした場所（この人は荷下ろし先のことが多い）・次の日の積み降ろしに使われた訪問・職場
+  if (V.some(e => /WORK/.test(e.semanticType || '') || ix.prev.has(day.date + '|' + e.key) || names[e.placeId]?.w || ix.own.some(o => coKey(e.label || names[e.placeId]?.n || e.name).includes(o)))) return false;
+  return drives(day.events).reduce((n, d) => n + d.km, 0) < 100 && !guessStops(day, ix, names).size;
+}
+/** 週（日曜から土曜）の始まりの日 */
+export const weekStart = date => { const d = new Date(date + 'T00:00:00Z'); return new Date(d.getTime() - d.getUTCDay() * 864e5).toISOString().slice(0, 10); };

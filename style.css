@@ -271,3 +271,6 @@ dialog h4 { margin: 18px 0 6px; font-size: 16px; } dialog .chips { margin: 12px 
 /* 積み降ろしの推定 */
 .guess { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 8px; } .guess .gb { display: flex; gap: 8px; } .guess .tag.maybe { background: none; border: 1.5px dashed var(--yellow); color: var(--ink); }
 .dot.d-maybe { background: none; border: 2px solid var(--yellow); }
+/* 休みの日・週の回数 */
+.offday { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .offday p { margin: 0; } .offday b { font-size: 20px; } .offday .hint { display: block; } .offday button { flex: none; }
+.week { margin: 12px 0 10px; } .week .hint { display: block; }

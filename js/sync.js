@@ -130,6 +130,8 @@ export function mergeDay(cur, inc, opt = {}) {
   const hasW = w => !!(w && (w.start || w.end));
   if (cur.workAt || inc.workAt) { if ((inc.workAt || '') > (cur.workAt || '')) { out.work = inc.work; out.workAt = inc.workAt; } }
   else if (hasW(inc.work) && (newer || !hasW(cur.work))) out.work = inc.work;
+  // 休みの日か（本人が決めた分だけ。前の版は知らないので、無いときは何も言っていないものとして扱う）
+  if ((inc.offAt || '') > (cur.offAt || '') || (inc.offAt && inc.offAt === cur.offAt && !inc.off)) { out.off = !!inc.off; out.offAt = inc.offAt; }
   // メモ
   const m = mergeMemo(cur, inc);
   out.memo = m.memo; if (Object.keys(m.memoV).length) { out.memoV = m.memoV; out.memoAt = m.memoAt; }
@@ -176,7 +178,7 @@ export function stampOld(day, dev) {
  * タイムラインの取り込みだけで新しくなった日が、スマホで書いた分を消さないように、updatedAt は手で直した時刻にする。
  */
 export function toWire(day) {
-  let at = later(day.memoAt, day.workAt);
+  let at = later(later(day.memoAt, day.workAt), day.offAt);
   for (const x of [...(day.events || []), ...(day.stops || [])]) at = later(later(at, x.editedAt), x.noStopAt);
   return { ...day, updatedAt: at, upd: day.updatedAt || '' };
 }
